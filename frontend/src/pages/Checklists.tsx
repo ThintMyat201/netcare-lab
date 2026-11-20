@@ -1097,6 +1097,11 @@ export default function Checklists() {
               This incident ticket was automatically logged from your physical lab inspection. Incident investigation
               and ticket resolution are managed exclusively by Tier-2 Network Engineers and Administrators.
             </div>
+            <div className="flex items-center justify-end gap-2.5 pt-3 mt-2 border-t border-slate-200 dark:border-slate-800">
+              <Button type="button" variant="outline" id="close-read-only-ticket" onClick={() => setViewTicket(null)}>
+                Close
+              </Button>
+            </div>
           </div>
         )}
       </Modal>

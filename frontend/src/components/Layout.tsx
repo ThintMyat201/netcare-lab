@@ -27,7 +27,7 @@ import {
   UserCog,
   type LucideIcon,
 } from 'lucide-react';
-import { Logo, Modal } from './shared';
+import { Button, Logo, Modal } from './shared';
 import { UserProfileModal } from './UserProfileModal';
 import { useAuth } from '../context';
 import { roleLabel } from '../lib/api';
@@ -611,6 +611,11 @@ export const Layout = ({ children }: { children: ReactNode }) => {
               <ArrowUpRight size={15} />
             </button>
           ))}
+        </div>
+        <div className="flex items-center justify-end gap-2.5 pt-3 mt-2 border-t border-slate-200 dark:border-slate-800">
+          <Button type="button" variant="outline" id="close-command-palette" onClick={() => setCmdOpen(false)}>
+            Close
+          </Button>
         </div>
       </Modal>
 

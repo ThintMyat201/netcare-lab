@@ -491,10 +491,15 @@ export const Simulation = ({ open, onClose, aps, onDone }: SimulationProps) => {
           {success}
         </div>
       )}
-      <Button variant="primary" id="apply-scenario" disabled={busy} onClick={apply}>
-        <FlaskConical size={16} />
-        {busy ? 'Applying scenario…' : 'Run Simulation'}
-      </Button>
+      <div className="flex items-center justify-end gap-2.5 pt-3 mt-2 border-t border-slate-200 dark:border-slate-800">
+        <Button type="button" variant="outline" id="close-simulation" onClick={() => onClose(false)}>
+          Close
+        </Button>
+        <Button variant="primary" id="apply-scenario" disabled={busy} onClick={apply}>
+          <FlaskConical size={16} />
+          {busy ? 'Applying scenario…' : 'Run Simulation'}
+        </Button>
+      </div>
     </Modal>
   );
 };

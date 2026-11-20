@@ -674,10 +674,15 @@ export default function Shifts() {
           </Field>
           <div className="form-footer">
             <span>Recorded in campus operational log (MYT)</span>
-            <Button type="submit" variant="primary" id="submit-shift-handover" disabled={busy}>
-              <CheckCheck size={15} />
-              {busy ? 'Submitting…' : 'Complete Shift'}
-            </Button>
+            <div className="flex items-center gap-2.5">
+              <Button type="button" variant="outline" id="cancel-shift-handover" onClick={() => setHandoverShift(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" id="submit-shift-handover" disabled={busy}>
+                <CheckCheck size={15} />
+                {busy ? 'Submitting…' : 'Complete Shift'}
+              </Button>
+            </div>
           </div>
         </form>
       </Modal>
@@ -743,9 +748,14 @@ export default function Shifts() {
 
           <ErrorBox error={error} />
 
-          <Button type="submit" variant="primary" id="save-shift" disabled={busy}>
-            {busy ? 'Saving…' : 'Confirm Assignment'}
-          </Button>
+          <div className="flex items-center justify-end gap-2.5 pt-3 mt-2 border-t border-slate-200 dark:border-slate-800">
+            <Button type="button" variant="outline" id="cancel-shift" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" id="save-shift" disabled={busy}>
+              {busy ? 'Saving…' : 'Confirm Assignment'}
+            </Button>
+          </div>
         </form>
       </Modal>
     </>

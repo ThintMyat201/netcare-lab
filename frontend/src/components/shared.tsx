@@ -29,7 +29,7 @@ type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
 export const Button = ({ children, id, variant = 'secondary', className = '', ...props }: ButtonProps) => (
   <ShadButton
     data-testid={id}
-    variant={variant === 'primary' ? 'default' : 'outline'}
+    variant={variant === 'primary' ? 'default' : 'ghost'}
     className={`btn ${variant} ${className}`}
     {...props}
   >

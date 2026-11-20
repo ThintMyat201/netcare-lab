@@ -1559,11 +1559,6 @@ button.password-eye-btn:hover {
   margin-top: 8px;
 }
 
-.atlas-modal [data-testid='dialog-close-button'] {
-  top: 20px;
-  right: 20px;
-}
-
 .field {
   display: flex;
   flex-direction: column;
@@ -7773,26 +7768,25 @@ input[aria-invalid='true'] {
   border: 1px solid rgba(59, 130, 246, 0.25) !important;
 }
 
-/* Add Team Member · Cancel & Generate: plain buttons, no heavy border/outline/ring in either theme */
-.btn.add-member-plain-btn,
-.btn.add-member-plain-btn:hover,
-.btn.add-member-plain-btn:focus,
-.light-theme .btn.add-member-plain-btn,
-.light-theme .btn.add-member-plain-btn:hover,
-.light-theme .btn.add-member-plain-btn:focus {
+/* Secondary / outline (Cancel-style) buttons: no border, outline or ring in either theme */
+.btn.secondary,
+.btn.outline,
+.btn.secondary:hover,
+.btn.outline:hover,
+.btn.secondary:focus,
+.btn.outline:focus,
+.light-theme .btn.secondary,
+.light-theme .btn.outline,
+.light-theme .btn.secondary:hover,
+.light-theme .btn.outline:hover {
   border: none !important;
   outline: none !important;
   box-shadow: none !important;
   --tw-ring-shadow: 0 0 #0000 !important;
 }
 
-.btn.add-member-plain-btn:focus-visible {
-  border: none !important;
+.btn.secondary:focus-visible,
+.btn.outline:focus-visible {
   outline: none !important;
   box-shadow: 0 0 0 2px rgba(100, 156, 251, 0.45) !important;
-}
-
-/* Add Team Member dialog: no top-right close (×); Cancel / Esc / outside click still close it */
-[data-testid='add-user-dialog'] [data-testid='dialog-close-button'] {
-  display: none !important;
 }

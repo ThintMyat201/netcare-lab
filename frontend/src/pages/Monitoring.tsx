@@ -83,6 +83,12 @@ export default function Monitoring() {
   const [runningDiag, setRunningDiag] = useState(false);
   const [remediating, setRemediating] = useState(false);
   const [remediationNote, setRemediationNote] = useState('');
+  const closeApDetail = () => {
+    setSelected(null);
+    setDetail(null);
+    setDiagResult(null);
+    setRemediationNote('');
+  };
 
   const sampleTickRef = useRef(0);
   const userSimulatedRef = useRef<boolean>(initialSimActive);
@@ -828,12 +834,7 @@ export default function Monitoring() {
       {/* UNIFIED COMPACT AP ACTION MODAL */}
       <Modal
         open={!!selected}
-        onClose={() => {
-          setSelected(null);
-          setDetail(null);
-          setDiagResult(null);
-          setRemediationNote('');
-        }}
+        onClose={closeApDetail}
         title={
           <div className="flex items-center gap-2.5">
             <span>{detail?.asset?.tag || selected?.tag || 'Access Point'}</span>
@@ -1062,6 +1063,11 @@ export default function Monitoring() {
               );
             })()
           : !localError && <Loading />}
+        <div className="flex items-center justify-end gap-2.5 pt-3 mt-2 border-t border-slate-200 dark:border-slate-800">
+          <Button type="button" variant="outline" id="close-ap-detail" onClick={closeApDetail}>
+            Close
+          </Button>
+        </div>
       </Modal>
     </div>
   );

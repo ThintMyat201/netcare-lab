@@ -1,293 +1,315 @@
-import { useState, useEffect } from 'react';
-import { Download, FileText, Search, RefreshCw } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Download, FileText, RefreshCw } from 'lucide-react';
 import { PageTitle, Button, ErrorBox, Loading, Empty, useData } from '../components/shared';
+import { ActivityLogFilters } from '../components/ActivityLogFilters';
 import { time } from '../lib/api';
 import { downloadCSV } from '../lib/csv';
+import {
+  AuditFilters,
+  CATEGORIES,
+  CategoryKey,
+  DayRange,
+  RangePreset,
+  applyFilters,
+  auditPath,
+  categorize,
+  categoryLabel,
+  csvRows,
+  dayHeading,
+  dayKeyOf,
+  exportBaseName,
+  formatClock,
+  isAlertAction,
+  pdfHtml,
+  rangeLabel,
+  resolveRange,
+  splitReferences,
+  todayKey,
+} from '../lib/audit';
 import { AuditEntry } from '../lib/types';
 
+const DEFAULT_PRESET: RangePreset = '30d';
+const NO_FILTERS: AuditFilters = { categories: [], actor: '', search: '' };
+const SERVER_LIMIT = 5000; // matches AUDIT_LIMIT in backend/reporting.py
+const PAGE_SIZE = 200;
+
+const CATEGORY_TONE: Record<CategoryKey, string> = {
+  security: 'bg-violet-500/10 text-violet-700 dark:text-violet-300',
+  team: 'bg-sky-500/10 text-sky-700 dark:text-sky-300',
+  shifts: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
+  inspections: 'bg-teal-500/10 text-teal-700 dark:text-teal-300',
+  incidents: 'bg-orange-500/10 text-orange-700 dark:text-orange-300',
+  network: 'bg-blue-500/10 text-blue-700 dark:text-blue-300',
+  inventory: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+  system: 'bg-slate-500/10 text-slate-600 dark:text-slate-300',
+};
+
 export function Audit() {
-  const { data, error, busy, load } = useData<AuditEntry[]>('/audit');
-  const [search, setSearch] = useState('');
+  const [preset, setPreset] = useState<RangePreset>(DEFAULT_PRESET);
+  const [custom, setCustom] = useState<DayRange>(() => ({ from: todayKey(), to: todayKey() }));
+  const [filters, setFilters] = useState<AuditFilters>(NO_FILTERS);
+  const [visible, setVisible] = useState(PAGE_SIZE);
+
+  const range = useMemo(() => resolveRange(preset, custom), [preset, custom]);
+  const { data, error, busy, load } = useData<AuditEntry[]>(auditPath(range));
 
   useEffect(() => {
-    const onWorkflowUpdate = () => load();
-    window.addEventListener('atlas-workflow-updated', onWorkflowUpdate);
-    window.addEventListener('atlas-user-profile-updated', onWorkflowUpdate);
+    const refresh = () => load();
+    window.addEventListener('atlas-workflow-updated', refresh);
+    window.addEventListener('atlas-user-profile-updated', refresh);
     return () => {
-      window.removeEventListener('atlas-workflow-updated', onWorkflowUpdate);
-      window.removeEventListener('atlas-user-profile-updated', onWorkflowUpdate);
+      window.removeEventListener('atlas-workflow-updated', refresh);
+      window.removeEventListener('atlas-user-profile-updated', refresh);
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const rows = data?.filter(a =>
-    (a.action + ' ' + a.actor + ' ' + a.detail).toLowerCase().includes(search.toLowerCase()),
+  }, [range.from, range.to]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Back to the first page whenever the result set changes.
+  useEffect(() => setVisible(PAGE_SIZE), [range.from, range.to, filters]);
+
+  // The server already applies the range; re-check here so an older backend that ignores it can't leak other dates.
+  const inRange = useMemo(
+    () =>
+      (data || []).filter(a => {
+        const day = a.timestamp ? dayKeyOf(a.timestamp) : '';
+        return (!range.from || day >= range.from) && (!range.to || day <= range.to);
+      }),
+    [data, range.from, range.to],
   );
+  const rows = useMemo(() => applyFilters(inRange, filters), [inRange, filters]);
+
+  // Facet counts reflect the date range plus the *other* filters, so each number is what you'd get by picking it.
+  const categoryCounts = useMemo(() => {
+    const base = applyFilters(inRange, { ...filters, categories: [] });
+    const counts = Object.fromEntries(CATEGORIES.map(c => [c.key, 0])) as Record<CategoryKey, number>;
+    base.forEach(a => counts[categorize(a.action)]++);
+    return counts;
+  }, [inRange, filters]);
+  const actors = useMemo(() => {
+    const counts = new Map<string, number>();
+    applyFilters(inRange, { ...filters, actor: '' }).forEach(a =>
+      counts.set(a.actor || 'System', (counts.get(a.actor || 'System') || 0) + 1),
+    );
+    return Array.from(counts, ([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name));
+  }, [inRange, filters]);
+
+  const filtersActive = !!(filters.categories.length || filters.actor || filters.search.trim());
+  const alerts = rows.filter(a => isAlertAction(a.action)).length;
+  const truncated = inRange.length >= SERVER_LIMIT;
+  const exportCtx = { range, filters, totalInRange: inRange.length };
+
+  const shown = rows.slice(0, visible);
+  const days = useMemo(() => {
+    const groups: { key: string; items: AuditEntry[] }[] = [];
+    for (const a of shown) {
+      const key = dayKeyOf(a.timestamp);
+      if (groups[groups.length - 1]?.key === key) groups[groups.length - 1].items.push(a);
+      else groups.push({ key, items: [a] });
+    }
+    return groups;
+  }, [shown]);
+  const today = todayKey();
+
+  const exportCSV = () => rows.length && downloadCSV(`${exportBaseName(exportCtx)}.csv`, csvRows(rows));
 
   const exportPDF = () => {
-    if (!rows || rows.length === 0) return;
-    const printWindow = window.open('', '_blank');
-    if (!printWindow) {
-      alert('Please allow popups to export the PDF activity log.');
+    if (!rows.length) return;
+    const win = window.open('', '_blank');
+    if (!win) {
+      alert('Please allow pop-ups to export the activity log as PDF.');
       return;
     }
+    win.document.write(pdfHtml(rows, exportCtx, time(new Date().toISOString(), true)));
+    win.document.close();
+    win.focus();
+    setTimeout(() => win.print(), 300);
+  };
 
-    const genTime = time(new Date().toISOString(), true);
-
-    const escapeHtml = (str: string) => {
-      if (!str) return '';
-      return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-    };
-
-    const tableRows = rows
-      .map(
-        a => `
-      <tr>
-        <td class="mono whitespace-nowrap">${escapeHtml(time(a.timestamp, true))} MYT</td>
-        <td class="font-medium">${escapeHtml(a.actor || 'System')}</td>
-        <td><span class="action-badge">${escapeHtml(a.action || '')}</span></td>
-        <td class="detail">${escapeHtml(a.detail || '')}</td>
-      </tr>`,
-      )
-      .join('');
-
-    const htmlContent = `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>atlas-activity-log-${new Date().toISOString().slice(0, 10)}</title>
-  <style>
-    @page { size: A4 portrait; margin: 12mm 15mm; }
-    * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      color: #0f172a;
-      background: #ffffff;
-      margin: 0;
-      padding: 24px;
-      line-height: 1.5;
-      font-size: 12px;
-    }
-    .header {
-      border-bottom: 2px solid #0284c7;
-      padding-bottom: 12px;
-      margin-bottom: 16px;
-    }
-    .header h1 {
-      font-size: 20px;
-      font-weight: 800;
-      color: #0f172a;
-      margin: 0 0 4px 0;
-      letter-spacing: -0.02em;
-    }
-    .header .meta {
-      font-size: 11px;
-      color: #475569;
-      display: flex;
-      justify-content: space-between;
-    }
-    .summary-bar {
-      background: #f8fafc;
-      border: 1px solid #e2e8f0;
-      border-radius: 6px;
-      padding: 8px 12px;
-      margin-bottom: 16px;
-      font-size: 11px;
-      color: #475569;
-      display: flex;
-      justify-content: space-between;
-    }
-    table {
-      width: 100%;
-      border-collapse: collapse;
-      font-size: 11px;
-    }
-    th {
-      background: #f1f5f9;
-      color: #475569;
-      font-weight: 700;
-      text-transform: uppercase;
-      font-size: 10px;
-      letter-spacing: 0.05em;
-      padding: 8px 10px;
-      border: 1px solid #e2e8f0;
-      text-align: left;
-    }
-    td {
-      padding: 7px 10px;
-      border: 1px solid #e2e8f0;
-      color: #1e293b;
-      vertical-align: top;
-    }
-    tr:nth-child(even) td {
-      background: #f8fafc;
-    }
-    .mono {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 10.5px;
-      color: #334155;
-    }
-    .whitespace-nowrap {
-      white-space: nowrap;
-    }
-    .font-medium {
-      font-weight: 600;
-      color: #0f172a;
-    }
-    .action-badge {
-      display: inline-block;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 10px;
-      font-weight: 600;
-      padding: 1px 5px;
-      border-radius: 4px;
-      background: #f1f5f9;
-      border: 1px solid #e2e8f0;
-      color: #0f172a;
-    }
-    .detail {
-      color: #475569;
-    }
-    .footer {
-      margin-top: 20px;
-      padding-top: 10px;
-      border-top: 1px solid #e2e8f0;
-      font-size: 10px;
-      color: #64748b;
-      display: flex;
-      justify-content: space-between;
-    }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <h1>Atlas NetCare — Campus Activity Log</h1>
-    <div class="meta">
-      <span>APU University Main Campus · Asia/Kuala Lumpur (MYT)</span>
-      <span>Exported: <strong>${genTime} MYT</strong></span>
-    </div>
-  </div>
-
-  <div class="summary-bar">
-    <span>Total Entries Exported: <strong>${rows.length}</strong></span>
-    <span>Scope: Chronological audit trail of campus operations and hardware events</span>
-  </div>
-
-  <table>
-    <thead>
-      <tr>
-        <th style="width: 130px;">Timestamp (MYT)</th>
-        <th style="width: 140px;">Performed By</th>
-        <th style="width: 140px;">Action</th>
-        <th>Details</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${tableRows}
-    </tbody>
-  </table>
-
-  <div class="footer">
-    <span>Atlas NetCare Operational Management &amp; ITAM Platform</span>
-    <span>Campus Timezone: Asia/Kuala Lumpur (MYT) · Page generated for official audit</span>
-  </div>
-</body>
-</html>
-    `;
-
-    printWindow.document.write(htmlContent);
-    printWindow.document.close();
-    printWindow.focus();
-    setTimeout(() => {
-      printWindow.print();
-    }, 300);
+  const resetAll = () => {
+    setFilters(NO_FILTERS);
+    setPreset(DEFAULT_PRESET);
   };
 
   return (
     <>
       <PageTitle title="Activity Log">
-        <Button id="refresh-audit" onClick={load}>
-          <RefreshCw size={15} />
-          Refresh Log
+        <Button id="refresh-audit" onClick={load} disabled={busy}>
+          <RefreshCw size={15} className={busy ? 'spin' : ''} />
+          Refresh
         </Button>
-        <button
-          type="button"
-          id="export-audit"
-          data-testid="export-audit-csv"
-          onClick={() =>
-            downloadCSV('atlas-activity-log.csv', [
-              ['Timestamp MYT', 'Actor', 'Action', 'Detail'],
-              ...(rows || []).map(a => [a.timestamp, a.actor, a.action, a.detail]),
-            ])
-          }
-          disabled={!data}
-          className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium bg-slate-200/85 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border border-slate-300/80 dark:border-transparent shadow-sm dark:shadow-none hover:bg-slate-300/75 dark:hover:bg-slate-700/80 hover:text-slate-900 dark:hover:text-slate-100 outline-none focus:outline-none focus:ring-0 transition-colors whitespace-nowrap disabled:opacity-50"
-        >
+        <Button id="export-audit-csv" onClick={exportCSV} disabled={!rows.length}>
           <Download size={15} />
-          <span>Export CSV</span>
-        </button>
-        <button
-          type="button"
-          id="export-audit-pdf"
-          data-testid="export-audit-pdf"
-          onClick={exportPDF}
-          disabled={!data}
-          className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm border-0 outline-none focus:outline-none focus:ring-0 transition-colors whitespace-nowrap disabled:opacity-50"
-        >
+          Export CSV
+        </Button>
+        <Button id="export-audit-pdf" variant="primary" onClick={exportPDF} disabled={!rows.length}>
           <FileText size={15} />
-          <span>Export PDF</span>
-        </button>
+          Export PDF
+        </Button>
       </PageTitle>
 
       <ErrorBox error={error} retry={load} />
 
-      <div className="page-search">
-        <div className="search-field">
-          <Search size={15} />
-          <input
-            data-testid="audit-search"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Search by actor, action, or equipment…"
-          />
-        </div>
-        <span className="count-label" data-testid="audit-count">
-          {rows?.length || 0} events · latest 1,000 records
+      <ActivityLogFilters
+        preset={preset}
+        onPresetChange={setPreset}
+        custom={custom}
+        onCustomChange={setCustom}
+        filters={filters}
+        onFiltersChange={setFilters}
+        categoryCounts={categoryCounts}
+        actors={actors}
+        disabled={busy && !data}
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-xs text-slate-500 dark:text-slate-400">
+        <span data-testid="audit-count" aria-live="polite">
+          {data ? (
+            <>
+              <strong className="text-slate-800 dark:text-slate-200">{rows.length.toLocaleString()}</strong>
+              {filtersActive ? ` of ${inRange.length.toLocaleString()}` : ''} events · {rangeLabel(range)} (MYT)
+              {alerts > 0 && (
+                <span className="ml-2 inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 font-semibold">
+                  <AlertTriangle size={12} /> {alerts} access denied
+                </span>
+              )}
+            </>
+          ) : (
+            'Loading events…'
+          )}
         </span>
+        {(filtersActive || preset !== DEFAULT_PRESET) && (
+          <button type="button" className="text-button" data-testid="audit-reset" onClick={resetAll}>
+            Reset filters
+          </button>
+        )}
       </div>
+
+      {truncated && (
+        <div className="notice mb-3" data-testid="audit-truncated">
+          Showing the newest {SERVER_LIMIT.toLocaleString()} events in this range. Narrow the date range to see older
+          events.
+        </div>
+      )}
 
       {busy && !data ? (
         <Loading />
-      ) : rows?.length ? (
+      ) : rows.length ? (
         <div className="table-wrap w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
           <div className="w-full overflow-x-auto">
             <table className="data-table w-full text-left text-sm border-collapse">
               <thead>
                 <tr className="border-b border-slate-100 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-900/50 text-xs font-semibold tracking-wider text-slate-500 uppercase">
-                  <th className="px-5 py-4">TIMESTAMP (MYT)</th>
-                  <th className="px-5 py-4">PERFORMED BY</th>
-                  <th className="px-5 py-4">ACTION</th>
-                  <th className="px-5 py-4">DETAILS</th>
+                  <th className="px-5 py-3.5 w-28">TIME (MYT)</th>
+                  <th className="px-5 py-3.5">ACTION</th>
+                  <th className="px-5 py-3.5">PERFORMED BY</th>
+                  <th className="px-5 py-3.5">DETAILS</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                {rows.map(a => (
-                  <tr
-                    key={a.id}
-                    data-testid={`audit-event-${a.id}`}
-                    className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors"
-                  >
-                    <td className="px-5 py-4 mono small">{time(a.timestamp, true)} MYT</td>
-                    <td className="px-5 py-4">{a.actor}</td>
-                    <td className="px-5 py-4 audit-action">{a.action}</td>
-                    <td className="px-5 py-4 audit-detail muted">{a.detail}</td>
-                  </tr>
+              <tbody>
+                {days.map(day => (
+                  <Fragment key={day.key}>
+                    <tr className="bg-slate-50 dark:bg-slate-800/40" data-testid={`audit-day-${day.key}`}>
+                      <th
+                        colSpan={4}
+                        scope="rowgroup"
+                        className="px-5 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300"
+                      >
+                        {dayHeading(day.key, today)}
+                        <span className="ml-2 font-normal text-slate-500">
+                          {day.items.length} event{day.items.length === 1 ? '' : 's'}
+                        </span>
+                      </th>
+                    </tr>
+                    {day.items.map(a => {
+                      const cat = categorize(a.action);
+                      const alert = isAlertAction(a.action);
+                      return (
+                        <tr
+                          key={a.id}
+                          data-testid={`audit-event-${a.id}`}
+                          title={a.timestamp}
+                          className={`border-t border-slate-100 dark:border-slate-800/60 transition-colors ${
+                            alert
+                              ? 'bg-rose-500/5 hover:bg-rose-500/10'
+                              : 'hover:bg-slate-50/50 dark:hover:bg-slate-800/30'
+                          }`}
+                        >
+                          <td className="px-5 py-3 mono small whitespace-nowrap">{formatClock(a.timestamp)}</td>
+                          <td className="px-5 py-3">
+                            <div className="flex flex-col items-start gap-1">
+                              <span className={`font-semibold ${alert ? 'text-rose-600 dark:text-rose-400' : ''}`}>
+                                {alert && <AlertTriangle size={12} className="inline mr-1 -mt-0.5" />}
+                                {a.action}
+                              </span>
+                              <button
+                                type="button"
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${CATEGORY_TONE[cat]}`}
+                                title={`Show only ${categoryLabel(cat)}`}
+                                onClick={() => setFilters(f => ({ ...f, categories: [cat] }))}
+                              >
+                                {categoryLabel(cat)}
+                              </button>
+                            </div>
+                          </td>
+                          <td className="px-5 py-3 whitespace-nowrap">
+                            <button
+                              type="button"
+                              className="hover:underline underline-offset-2"
+                              title={`Show only ${a.actor || 'System'}`}
+                              onClick={() => setFilters(f => ({ ...f, actor: a.actor || 'System' }))}
+                            >
+                              {a.actor || 'System'}
+                            </button>
+                          </td>
+                          <td className="px-5 py-3 muted">
+                            {splitReferences(a.detail).map((part, i) =>
+                              part.ref ? (
+                                <button
+                                  key={i}
+                                  type="button"
+                                  className="mono text-blue-600 dark:text-blue-400 hover:underline underline-offset-2"
+                                  title={`Show all activity for ${part.text}`}
+                                  onClick={() => setFilters(f => ({ ...f, search: part.text }))}
+                                >
+                                  {part.text}
+                                </button>
+                              ) : (
+                                <Fragment key={i}>{part.text}</Fragment>
+                              ),
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
           </div>
+          {rows.length > visible && (
+            <div className="flex items-center justify-center gap-3 py-3 border-t border-slate-100 dark:border-slate-800/60 text-xs text-slate-500">
+              Showing {visible.toLocaleString()} of {rows.length.toLocaleString()}
+              <Button id="audit-show-more" onClick={() => setVisible(v => v + PAGE_SIZE)}>
+                Show {Math.min(PAGE_SIZE, rows.length - visible)} more
+              </Button>
+            </div>
+          )}
         </div>
       ) : (
-        <Empty text="No activity log events match your search." />
+        <Empty
+          id="audit-empty"
+          text={
+            inRange.length ? (
+              <>
+                No events match these filters.{' '}
+                <button type="button" className="text-button" onClick={() => setFilters(NO_FILTERS)}>
+                  Clear filters
+                </button>
+              </>
+            ) : (
+              `No activity was recorded ${preset === 'all' ? 'yet' : `in ${rangeLabel(range)}`}.`
+            )
+          }
+        />
       )}
     </>
   );

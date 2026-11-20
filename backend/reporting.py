@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime
 from fastapi import APIRouter, Depends, Request, HTTPException, BackgroundTasks
 from pymongo.errors import DuplicateKeyError
-from core import db, stamp, authorize, Document
+from core import db, stamp, authorize, Document, CAMPUS_TZ
 from auth import current
 from roster import make_reminders, shift_status
 from tickets import ticket_scope, checklist_scope
@@ -40,10 +40,28 @@ async def overview(user=Depends(current)):
     }
 
 
+AUDIT_LIMIT = 5000
+
+
+def _campus_iso(value: datetime) -> str:
+    # Audit timestamps are stored as campus-time ISO strings, so bounds must use the same offset to compare.
+    aware = value.replace(tzinfo=CAMPUS_TZ) if value.tzinfo is None else value
+    return aware.astimezone(CAMPUS_TZ).isoformat()
+
+
 @router.get('/audit', response_model=list[Document])
-async def audits(user=Depends(current)):
+async def audits(start: datetime | None = None, end: datetime | None = None, user=Depends(current)):
+    """Newest-first audit trail. Optional `start` (inclusive) and `end` (exclusive) bound the range."""
     await authorize(user, 'audit')
-    return await db.audit.find({}, {'_id': 0}).sort('timestamp', -1).to_list(1000)
+    if start and end and end <= start:
+        raise HTTPException(422, 'The end of the date range must be after its start.')
+    query: dict = {}
+    if start or end:
+        query['timestamp'] = {
+            **({'$gte': _campus_iso(start)} if start else {}),
+            **({'$lt': _campus_iso(end)} if end else {}),
+        }
+    return await db.audit.find(query, {'_id': 0}).sort('timestamp', -1).to_list(AUDIT_LIMIT)
 
 
 def resolution_minutes(ticket):

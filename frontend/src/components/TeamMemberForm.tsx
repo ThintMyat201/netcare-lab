@@ -26,28 +26,39 @@ const inputClass =
   'w-full rounded-lg px-3.5 py-2 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-blue-500 aria-[invalid=true]:border-red-500';
 
 type Props = {
+  /** The member being edited. Omit to add a new member. */
+  member?: User;
+  /** Edit only: the role can't be changed (workspace owner / your own admin account). */
+  lockRole?: boolean;
+  /** Edit only: tooltip on the locked role field. */
+  lockRoleReason?: string;
   /** Emails already in use, for an instant duplicate check (the API re-checks). */
   existingEmails: string[];
-  /** Called as soon as the account exists, so the parent can update its list. */
-  onCreated: (user: User) => void;
-  /** Called when the admin cancels or finishes the hand-off step. */
+  /** Called as soon as the account is created or updated, so the parent can update its list. */
+  onSaved: (user: User, created: boolean) => void;
+  /** Called when the admin cancels or finishes. */
   onClose: () => void;
 };
 
-export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props) {
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [role, setRole] = useState<Role>('assistant');
+export function TeamMemberForm({ member, lockRole = false, lockRoleReason, existingEmails, onSaved, onClose }: Props) {
+  const isEdit = !!member;
+  const [name, setName] = useState(member?.name || '');
+  const [email, setEmail] = useState(member?.email || '');
+  const [role, setRole] = useState<Role>((member?.role as Role) || 'assistant');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [touched, setTouched] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [created, setCreated] = useState<{ user: User; password: string } | null>(null);
+  const [handoff, setHandoff] = useState<{ user: User; password: string } | null>(null);
   const [copied, setCopied] = useState(false);
 
   const emailNormalized = email.trim().toLowerCase();
-  const taken = useMemo(() => new Set(existingEmails.map(e => e.toLowerCase())), [existingEmails]);
+  const ownEmail = member?.email?.toLowerCase();
+  const taken = useMemo(
+    () => new Set(existingEmails.map(e => e.toLowerCase()).filter(e => e !== ownEmail)),
+    [existingEmails, ownEmail],
+  );
 
   const errors = {
     name: name.trim().length < 2 ? 'Enter a full name (at least 2 characters).' : '',
@@ -58,12 +69,15 @@ export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props)
         : taken.has(emailNormalized)
           ? 'This email already has an account.'
           : '',
+    // Editing: a blank password keeps the current one.
     password:
-      password.length < PASSWORD_MIN
-        ? `Password must be at least ${PASSWORD_MIN} characters.`
-        : byteLength(password) > PASSWORD_MAX_BYTES
-          ? 'Password is too long (72 bytes maximum).'
-          : '',
+      isEdit && !password
+        ? ''
+        : password.length < PASSWORD_MIN
+          ? `Password must be at least ${PASSWORD_MIN} characters.`
+          : byteLength(password) > PASSWORD_MAX_BYTES
+            ? 'Password is too long (72 bytes maximum).'
+            : '',
   };
   const shown = (key: keyof typeof errors) => (touched[key] ? errors[key] : '');
   const isValid = !errors.name && !errors.email && !errors.password;
@@ -82,14 +96,18 @@ export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props)
     setBusy(true);
     setError('');
     try {
-      const r = await api.post<User>('/users', {
+      const payload = {
         name: name.trim(),
         email: emailNormalized,
-        role,
-        password,
-      });
-      setCreated({ user: r.data, password });
-      onCreated(r.data);
+        ...(lockRole ? {} : { role }),
+        ...(password ? { password } : {}),
+      };
+      const r = isEdit
+        ? await api.patch<User>(`/users/${member!.id}`, payload)
+        : await api.post<User>('/users', payload);
+      onSaved(r.data, !isEdit);
+      if (password) setHandoff({ user: r.data, password });
+      else onClose();
     } catch (err) {
       setError(errorText(err));
     } finally {
@@ -97,8 +115,8 @@ export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props)
     }
   };
 
-  if (created) {
-    const credentials = `Atlas NetCare sign-in\nEmail: ${created.user.email}\nTemporary password: ${created.password}`;
+  if (handoff) {
+    const credentials = `Atlas NetCare sign-in\nEmail: ${handoff.user.email}\nPassword: ${handoff.password}`;
     const copy = async () => {
       try {
         await navigator.clipboard.writeText(credentials);
@@ -108,19 +126,21 @@ export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props)
       }
     };
     return (
-      <div className="flex flex-col gap-4 text-slate-900 dark:text-slate-100" data-testid="user-created">
+      <div className="flex flex-col gap-4 text-slate-900 dark:text-slate-100" data-testid="user-credentials">
         <div className="success-box">
           <Check size={16} />
           <span>
-            {created.user.name} was added as {roleLabel(created.user.role)}.
+            {isEdit
+              ? `${handoff.user.name}'s details and password were updated.`
+              : `${handoff.user.name} was added as ${roleLabel(handoff.user.role)}.`}
           </span>
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-3.5 text-sm">
           <dt className="text-slate-500">Email</dt>
-          <dd className="font-medium break-all">{created.user.email}</dd>
+          <dd className="font-medium break-all">{handoff.user.email}</dd>
           <dt className="text-slate-500">Password</dt>
-          <dd className="font-mono break-all" data-testid="created-password">
-            {created.password}
+          <dd className="font-mono break-all" data-testid="credentials-password">
+            {handoff.password}
           </dd>
         </dl>
         <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
@@ -128,7 +148,7 @@ export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props)
             {copied ? <Check size={14} /> : <Copy size={14} />}
             {copied ? 'Copied' : 'Copy Details'}
           </Button>
-          <Button type="button" variant="primary" id="finish-add-user" onClick={onClose}>
+          <Button type="button" variant="primary" id="finish-user-form" onClick={onClose}>
             Done
           </Button>
         </div>
@@ -185,7 +205,14 @@ export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props)
         </div>
 
         <Field label="Assigned Role" id="user-role">
-          <Select id="user-role" value={role} onChange={e => setRole(e.target.value as Role)} className={inputClass}>
+          <Select
+            id="user-role"
+            value={role}
+            disabled={lockRole}
+            title={lockRole ? lockRoleReason : undefined}
+            onChange={e => setRole(e.target.value as Role)}
+            className={inputClass}
+          >
             {ROLES.map(r => (
               <option key={r} value={r}>
                 {roleLabel(r)}
@@ -208,7 +235,7 @@ export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props)
                   aria-describedby={shown('password') ? 'user-password-error' : undefined}
                   onChange={e => setPassword(e.target.value)}
                   onBlur={touch('password')}
-                  placeholder={`At least ${PASSWORD_MIN} characters`}
+                  placeholder={isEdit ? 'Leave blank to keep current' : `At least ${PASSWORD_MIN} characters`}
                   className={`${inputClass} pr-9 font-mono`}
                 />
                 <button
@@ -224,7 +251,6 @@ export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props)
                 type="button"
                 variant="outline"
                 id="generate-password"
-                className="add-member-plain-btn"
                 title="Generate password"
                 aria-label="Generate password"
                 onClick={fillGeneratedPassword}
@@ -240,12 +266,12 @@ export function AddTeamMemberForm({ existingEmails, onCreated, onClose }: Props)
       <ErrorBox error={error} />
 
       <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
-        <Button type="button" variant="outline" id="cancel-add-user" className="add-member-plain-btn" onClick={onClose}>
+        <Button type="button" variant="outline" id="cancel-user-form" onClick={onClose}>
           Cancel
         </Button>
         <Button variant="primary" id="save-user" type="submit" disabled={busy}>
-          {busy ? <Save size={14} /> : <UserPlus size={14} />}
-          {busy ? 'Adding…' : 'Add Team Member'}
+          {isEdit || busy ? <Save size={14} /> : <UserPlus size={14} />}
+          {busy ? 'Saving…' : isEdit ? 'Save Changes' : 'Add Team Member'}
         </Button>
       </div>
     </form>

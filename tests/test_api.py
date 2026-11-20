@@ -193,6 +193,38 @@ def test_acknowledge_complete_and_cancel_are_safe_to_repeat(client, login):
     assert client.post(f"/api/shifts/{shift['id']}/cancel").status_code == 409
 
 
+def test_audit_date_range_filters_in_campus_time(client, login, mock_db):
+    login(ADMIN)
+    for i, ts in enumerate(["2026-03-31T23:59:00+08:00", "2026-04-01T00:00:00+08:00", "2026-04-30T23:59:59+08:00"]):
+        run(
+            mock_db.audit.insert_one(
+                {
+                    "id": f"range-{i}",
+                    "actor_id": "admin",
+                    "actor": "Range Test",
+                    "action": "Range probe",
+                    "detail": ts,
+                    "timestamp": ts,
+                }
+            )
+        )
+
+    def ids(params):
+        response = client.get("/api/audit", params=params)
+        assert response.status_code == 200, response.text
+        return {a["id"] for a in response.json() if a["action"] == "Range probe"}
+
+    # start is inclusive, end exclusive, both read as campus time when no offset is given
+    assert ids({"start": "2026-04-01T00:00:00", "end": "2026-05-01T00:00:00"}) == {"range-1", "range-2"}
+    # an explicit UTC bound is converted: 2026-03-31T16:00Z == 2026-04-01T00:00 MYT
+    assert ids({"start": "2026-03-31T16:00:00Z", "end": "2026-04-01T00:00:01+08:00"}) == {"range-1"}
+    assert ids({}) == {"range-0", "range-1", "range-2"}
+    assert (
+        client.get("/api/audit", params={"start": "2026-05-01T00:00:00", "end": "2026-04-01T00:00:00"}).status_code
+        == 422
+    )
+
+
 def test_cancelling_twice_writes_one_audit_entry(client, login, mock_db):
     login(ADMIN)
     shift = add_shift(client, day(2, 13), day(2, 17)).json()
