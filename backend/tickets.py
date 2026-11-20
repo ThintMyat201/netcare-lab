@@ -41,7 +41,11 @@ class BatchChecklistInput(Input):
 
 class TicketCommentInput(Input):
     comment: str = Field(min_length=2, max_length=2000)
-    assigned_name: str | None = None
+
+
+class TicketAssignInput(Input):
+    assignee_id: str = Field(min_length=1, max_length=100)
+    note: str = Field(default='', max_length=500)
 
 
 def ticket_scope(user):
@@ -290,14 +294,59 @@ async def add_ticket_comment(id: str, body: TicketCommentInput, user=Depends(cur
     if not row:
         raise HTTPException(404, 'Ticket not found.')
     ev = {'actor': user['name'], 'action': 'Troubleshooting note added', 'notes': body.comment, 'timestamp': stamp()}
-    updates = {'updated_at': stamp()}
-    if body.assigned_name:
-        updates['assigned_name'] = body.assigned_name
     updated = await db.tickets.find_one_and_update(
         {'id': id},
-        {'$set': updates, '$push': {'events': ev}},
+        {'$set': {'updated_at': stamp()}, '$push': {'events': ev}},
         projection={'_id': 0},
         return_document=ReturnDocument.AFTER,
     )
     await audit(user, 'Ticket note added', f'{row["number"]} · {body.comment[:40]}', id)
     return updated
+
+
+@router.post('/tickets/{id}/assign', response_model=Document)
+async def assign_ticket(id: str, body: TicketAssignInput, user=Depends(current)):
+    """Administrators hand an open or in-progress incident to an active Network Engineer."""
+    await authorize(user, 'assign')
+    row = await db.tickets.find_one({'id': id}, {'_id': 0})
+    if not row:
+        raise HTTPException(404, 'Ticket not found.')
+    if row['status'] == 'resolved':
+        raise HTTPException(409, 'Resolved tickets are read-only. Report a new incident if the fault returns.')
+    assignee = await db.users.find_one(
+        {'id': body.assignee_id, 'role': 'engineer', 'active': True}, {'_id': 0, 'password_hash': 0}
+    )
+    if not assignee:
+        raise HTTPException(422, 'Choose an active Network Engineer to assign this ticket to.')
+    if row.get('assigned_to') == assignee['id']:
+        return row
+    previous = row.get('assigned_name') if row.get('assigned_to') else None
+    event = {
+        'actor': user['name'],
+        'action': f'Reassigned to {assignee["name"]}' if previous else f'Assigned to {assignee["name"]}',
+        'notes': body.note.strip(),
+        'timestamp': stamp(),
+    }
+    result = await db.tickets.find_one_and_update(
+        {'id': id, 'status': row['status'], 'assigned_to': row.get('assigned_to')},
+        {
+            '$set': {
+                'assigned_to': assignee['id'],
+                'assigned_name': assignee['name'],
+                'assigned_role': 'engineer',
+                'updated_at': stamp(),
+            },
+            '$push': {'events': event},
+        },
+        projection={'_id': 0},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not result:
+        raise HTTPException(409, 'This ticket changed. Refresh and try again.')
+    await audit(
+        user,
+        'Ticket assigned',
+        f'{row["number"]} · {row["asset_tag"]} → {assignee["name"]}' + (f' (was {previous})' if previous else ''),
+        id,
+    )
+    return result

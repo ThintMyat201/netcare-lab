@@ -225,6 +225,49 @@ def test_audit_date_range_filters_in_campus_time(client, login, mock_db):
     )
 
 
+def test_admin_assigns_tickets_but_only_engineers_work_them(client, login, mock_db):
+    login(ASSISTANT)
+    ticket = client.post("/api/incidents", json=incident()).json()
+    url = f"/api/tickets/{ticket['id']}"
+
+    login(ADMIN)
+    # Oversight role: no hands-on status changes.
+    assert client.patch(url, json={"status": "in_progress"}).status_code == 403
+    # Only active Network Engineers can be assignees.
+    assert client.post(f"{url}/assign", json={"assignee_id": "assistant"}).status_code == 422
+    assert client.post(f"{url}/assign", json={"assignee_id": "nobody"}).status_code == 422
+    assert client.post("/api/tickets/missing/assign", json={"assignee_id": "eng-2"}).status_code == 404
+    assigned = client.post(f"{url}/assign", json={"assignee_id": "eng-2", "note": "Please check the uplink"})
+    assert assigned.status_code == 200, assigned.text
+    body = assigned.json()
+    assert body["assigned_to"] == "eng-2" and body["assigned_name"] == "Sofia Cruz" and body["status"] == "open"
+    assert body["events"][-1]["action"] == "Assigned to Sofia Cruz"
+    assert body["events"][-1]["notes"] == "Please check the uplink"
+    # Same assignee again is a no-op; a different one is recorded as a reassignment.
+    assert len(client.post(f"{url}/assign", json={"assignee_id": "eng-2"}).json()["events"]) == len(body["events"])
+    again = client.post(f"{url}/assign", json={"assignee_id": "engineer"}).json()
+    assert again["assigned_name"] == "Daniel Reyes" and again["events"][-1]["action"] == "Reassigned to Daniel Reyes"
+    assert run(mock_db.audit.count_documents({"action": "Ticket assigned", "resource_id": ticket["id"]})) == 2
+
+    login(ENGINEER)
+    assert client.post(f"{url}/assign", json={"assignee_id": "eng-2"}).status_code == 403
+    assert client.patch(url, json={"status": "in_progress"}).status_code == 200
+    resolved = client.patch(url, json={"status": "resolved", "resolution_notes": "Replaced the patch cable."})
+    assert resolved.json()["status"] == "resolved"
+
+    login(ADMIN)
+    assert client.post(f"{url}/assign", json={"assignee_id": "eng-2"}).status_code == 409
+
+
+def test_ticket_notes_cannot_reassign(client, login):
+    login(ASSISTANT)
+    ticket = client.post("/api/incidents", json=incident()).json()
+    response = client.post(
+        f"/api/tickets/{ticket['id']}/comment", json={"comment": "Still down", "assigned_name": "Someone Else"}
+    )
+    assert response.status_code == 422
+
+
 def test_cancelling_twice_writes_one_audit_entry(client, login, mock_db):
     login(ADMIN)
     shift = add_shift(client, day(2, 13), day(2, 17)).json()

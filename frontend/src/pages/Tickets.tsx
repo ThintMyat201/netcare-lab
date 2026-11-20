@@ -1,16 +1,10 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Plus, Search, ArrowUpRight, ArrowRight, CheckCircle2, Send } from 'lucide-react';
+import { Plus, Search, ArrowUpRight, Send } from 'lucide-react';
 import { useAuth } from '../context';
 import { api, errorText } from '../lib/api';
-import {
-  mergeTickets,
-  saveLocalTicket,
-  enrichTicket,
-  restoreDevice,
-  formatLocationWithCode,
-  formatLocationBadge,
-} from '../lib/workflow';
+import { mergeTickets, saveLocalTicket, enrichTicket, formatLocationWithCode } from '../lib/workflow';
+import { TicketDetail } from '../components/TicketDetail';
 import {
   PageTitle,
   Button,
@@ -51,7 +45,6 @@ export default function Tickets() {
   const [search, setSearch] = useState('');
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState<any>(null);
-  const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState('');
@@ -101,66 +94,21 @@ export default function Tickets() {
     }
   };
 
-  const handleStatusChange = async (ticket: any, newStatus: string, customNotes?: string) => {
-    if (!ticket) return;
-    setBusy(true);
-    setError('');
-    const nowIso = new Date().toISOString();
-    const defaultNote =
-      newStatus === 'resolved'
-        ? `Resolved and verified operational by ${user.name || 'Network Engineer'}.`
-        : `Investigation started by ${user.name || 'Network Engineer'}.`;
-    const note = customNotes && customNotes.trim() ? customNotes.trim() : defaultNote;
-
-    try {
-      const r = await api.patch(`/tickets/${ticket.id}`, { status: newStatus, resolution_notes: note });
-      const enriched = enrichTicket(r.data);
-      saveLocalTicket(enriched);
-      if (selected?.id === ticket.id) setSelected(enriched);
-    } catch {
-      // Fallback for locally created / synthetic tickets
-      const updated = enrichTicket({
-        ...ticket,
-        status: newStatus,
-        updated_at: nowIso,
-        resolved_at: newStatus === 'resolved' ? nowIso : ticket.resolved_at,
-        resolution_notes: newStatus === 'resolved' ? note : ticket.resolution_notes,
-        events: [
-          ...(ticket.events || []),
-          {
-            actor: user.name,
-            action: newStatus === 'resolved' ? 'Resolved' : 'Investigation started',
-            notes: note,
-            timestamp: nowIso,
-          },
-        ],
-      });
-      saveLocalTicket(updated);
-      if (selected?.id === ticket.id) setSelected(updated);
-    }
-
-    if (newStatus === 'resolved') {
-      restoreDevice(ticket.asset_id || ticket.asset_tag);
-      setCreated(`Ticket ${ticket.number} marked as Resolved. ${ticket.asset_tag} restored to operational status.`);
-    } else if (newStatus === 'in_progress') {
-      setCreated(`Ticket ${ticket.number} moved to In Progress (assigned to ${user.name}).`);
-    }
-
-    setNotes('');
-    setVersion(v => v + 1);
-    setBusy(false);
-    list.load();
-  };
-
-  const progress = async (status: string) => {
-    if (selected) {
-      await handleStatusChange(selected, status, notes);
-    }
-  };
+  const isAdmin = user.role === 'admin';
+  const needsAssignment = (t: Ticket) => t.status !== 'resolved' && !t.assigned_to;
+  const matchesFilter = (t: Ticket, key: string) =>
+    key === 'all' || (key === 'unassigned' ? needsAssignment(t) : t.status === key);
+  const filterTabs: [string, string][] = [
+    ['all', 'All Tickets'],
+    ...(isAdmin ? ([['unassigned', 'Unassigned']] as [string, string][]) : []),
+    ['open', 'Open'],
+    ['in_progress', 'In Progress'],
+    ['resolved', 'Resolved'],
+  ];
 
   const rows = allTickets.filter(
     t =>
-      (filter === 'all' || t.status === filter) &&
+      matchesFilter(t, filter) &&
       (t.number + ' ' + t.title + ' ' + t.asset_tag + ' ' + (t.tier || ''))
         .toLowerCase()
         .includes(search.toLowerCase()),
@@ -195,12 +143,7 @@ export default function Tickets() {
 
       <div className="listing-toolbar">
         <div className="filter-tabs flex flex-wrap items-center gap-2">
-          {[
-            ['all', 'All Tickets'],
-            ['open', 'Open'],
-            ['in_progress', 'In Progress'],
-            ['resolved', 'Resolved'],
-          ].map(([key, label]) => (
+          {filterTabs.map(([key, label]) => (
             <button
               key={key}
               data-testid={`ticket-filter-${key}`}
@@ -208,7 +151,7 @@ export default function Tickets() {
               onClick={() => setFilter(key)}
             >
               {label}
-              <span>{allTickets.filter(t => key === 'all' || t.status === key).length || 0}</span>
+              <span>{allTickets.filter(t => matchesFilter(t, key)).length}</span>
             </button>
           ))}
         </div>
@@ -243,7 +186,9 @@ export default function Tickets() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                 {rows.map(t => {
                   const sla = getSlaBadge(t);
-                  const cleanAssignee = t.assigned_name ? t.assigned_name.replace(/\s*\([^)]*\)/g, '').trim() : '—';
+                  const cleanAssignee = t.assigned_to
+                    ? (t.assigned_name || '').replace(/\s*\([^)]*\)/g, '').trim()
+                    : '';
                   const priorityLabel =
                     t.priority === 'high'
                       ? 'High'
@@ -269,7 +214,6 @@ export default function Tickets() {
                           onClick={() => {
                             setSelected(t);
                             setError('');
-                            setNotes('');
                           }}
                         >
                           <span className="font-mono font-bold text-sky-600 dark:text-sky-400 group-hover:underline block text-xs tracking-wide">
@@ -290,7 +234,12 @@ export default function Tickets() {
                         {t.asset_tag}
                       </td>
                       <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300 whitespace-nowrap text-xs">
-                        {cleanAssignee}
+                        {cleanAssignee ||
+                          (needsAssignment(t) ? (
+                            <span className="font-semibold text-amber-600 dark:text-amber-400">Unassigned</span>
+                          ) : (
+                            '—'
+                          ))}
                       </td>
                       <td className="px-4 py-3.5 whitespace-nowrap text-xs" title={sla.label}>
                         <span
@@ -312,13 +261,12 @@ export default function Tickets() {
                           <button
                             type="button"
                             className="action-btn-uniform inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 outline-none focus:outline-none focus:ring-0 transition-colors"
-                            title="View ticket details and actions"
-                            aria-label="View ticket details and actions"
+                            title={isAdmin ? 'View and assign ticket' : 'View ticket details'}
+                            aria-label={isAdmin ? 'View and assign ticket' : 'View ticket details'}
                             data-testid={`ticket-detail-${t.id}`}
                             onClick={() => {
                               setSelected(t);
                               setError('');
-                              setNotes('');
                             }}
                           >
                             <ArrowUpRight size={15} />
@@ -472,141 +420,20 @@ export default function Tickets() {
         }
         id="ticket-detail-dialog"
       >
-        {selected &&
-          (() => {
-            const loc = formatLocationBadge(selected.lab_name || selected.lab_id);
-            const locationRoomText = loc.code
-              ? `${loc.code} · ${loc.name || selected.lab_name}`
-              : selected.lab_name || 'Campus';
-            const assigneeText = selected.assigned_name?.replace(/\s*\(.*?\)/, '').trim() || 'Daniel Reyes';
-            const categoryText =
-              selected.category === 'network' || String(selected.asset_tag).startsWith('AP-')
-                ? 'Network'
-                : selected.category === 'workstation' || String(selected.asset_tag).startsWith('PC-')
-                  ? 'Workstation'
-                  : selected.category
-                    ? selected.category.charAt(0).toUpperCase() + selected.category.slice(1)
-                    : 'Network';
-
-            return (
-              <div className="flex flex-col gap-4">
-                {/* 2. Compact 4-Item Context Strip */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/40 text-xs">
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                      Location / Room
-                    </span>
-                    <strong
-                      className="text-xs font-semibold text-slate-900 dark:text-slate-100 block truncate mt-1"
-                      title={locationRoomText}
-                    >
-                      {locationRoomText}
-                    </strong>
-                  </div>
-
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Device</span>
-                    <strong
-                      className="text-xs font-semibold text-slate-900 dark:text-slate-100 font-mono block truncate mt-1"
-                      title={selected.asset_tag}
-                    >
-                      {selected.asset_tag || '—'}
-                    </strong>
-                  </div>
-
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Category</span>
-                    <strong className="text-xs font-semibold text-slate-900 dark:text-slate-100 block truncate mt-1">
-                      {categoryText}
-                    </strong>
-                  </div>
-
-                  <div className="flex flex-col">
-                    <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">Assignee</span>
-                    <strong
-                      className="text-xs font-semibold text-slate-900 dark:text-slate-100 block truncate mt-1"
-                      title={assigneeText}
-                    >
-                      {assigneeText}
-                    </strong>
-                  </div>
-                </div>
-
-                {/* 3. Action / Resolution Footer by State */}
-                {selected.status === 'resolved' ? (
-                  <div className="flex flex-col gap-3">
-                    <div
-                      className="p-3.5 rounded-lg border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50/40 dark:bg-emerald-950/20 text-xs"
-                      data-testid="resolution-notes"
-                    >
-                      <div className="flex items-center gap-1.5 font-semibold text-emerald-800 dark:text-emerald-300 mb-1">
-                        <CheckCircle2 size={15} className="text-emerald-500" />
-                        Resolution Notes
-                      </div>
-                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                        {selected.resolution_notes || 'Resolved and verified operational.'}
-                      </p>
-                    </div>
-                    <div className="flex items-center justify-end pt-2 border-t border-slate-200 dark:border-slate-800">
-                      <Button variant="outline" size="sm" onClick={() => setSelected(null)}>
-                        Close
-                      </Button>
-                    </div>
-                  </div>
-                ) : user.role !== 'assistant' ? (
-                  <div className="flex flex-col gap-3">
-                    <Field label="Resolution Notes" id="resolution-notes-input">
-                      <textarea
-                        data-testid="resolution-notes-input"
-                        id="resolution-notes-input"
-                        rows={2}
-                        value={notes}
-                        maxLength={3000}
-                        onChange={e => setNotes(e.target.value)}
-                        placeholder={
-                          selected.status === 'open'
-                            ? 'Optional notes or observations regarding this incident…'
-                            : 'Describe what was investigated, repaired, and verified…'
-                        }
-                        className="resize-none"
-                      />
-                    </Field>
-                    <ErrorBox error={error} />
-                    <div className="flex items-center justify-end gap-2.5 mt-1 pt-3 border-t border-slate-200 dark:border-slate-800">
-                      {selected.status === 'open' && (
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          id="start-investigation"
-                          disabled={busy}
-                          onClick={() => progress('in_progress')}
-                        >
-                          <ArrowRight size={14} className="mr-1 inline" />
-                          Begin Investigation
-                        </Button>
-                      )}
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        id="resolve-ticket"
-                        disabled={busy}
-                        onClick={() => progress('resolved')}
-                      >
-                        <CheckCircle2 size={14} className="mr-1 inline" />
-                        Mark as Resolved
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="flex items-center justify-end pt-2 border-t border-slate-200 dark:border-slate-800">
-                    <Button variant="outline" size="sm" onClick={() => setSelected(null)}>
-                      Close
-                    </Button>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
+        {selected && (
+          <TicketDetail
+            key={selected.id}
+            ticket={selected}
+            user={user}
+            onUpdated={(ticket, message) => {
+              setSelected(ticket);
+              setCreated(message);
+              setVersion(v => v + 1);
+              list.load();
+            }}
+            onClose={() => setSelected(null)}
+          />
+        )}
       </Modal>
     </>
   );

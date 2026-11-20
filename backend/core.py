@@ -63,7 +63,8 @@ async def audit(user, action, detail, resource_id=None):
 
 
 PERMS = {
-    'admin': {'view', 'inventory', 'users', 'shifts', 'ack', 'incident', 'tickets', 'simulate', 'audit', 'reports'},
+    # Administrators oversee and assign incidents; engineers do the hands-on start/resolve work ('tickets').
+    'admin': {'view', 'inventory', 'users', 'shifts', 'ack', 'incident', 'assign', 'simulate', 'audit', 'reports'},
     'engineer': {'view', 'incident', 'tickets', 'simulate'},
     'assistant': {'view', 'ack', 'checklist', 'incident'},
     'scheduler': {'maintain'},
