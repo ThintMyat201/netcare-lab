@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   Download,
   FileText,
+  Clock,
 } from 'lucide-react';
 import { PageTitle, Button, Select, Status, Loading, ErrorBox, SectionHead, useData } from '../components/shared';
 import { TrafficChart, APTable, Simulation } from '../components/Telemetry';
@@ -742,35 +743,51 @@ export default function Dashboard() {
             </div>
           </section>
 
-          <section className="activity-section">
-            <SectionHead title="Escalated Faults Status">
+          <section className="activity-section rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm flex flex-col justify-between">
+            {/* Card Header */}
+            <div className="flex items-center justify-between gap-3 mb-4 pb-3.5 border-b border-slate-100 dark:border-slate-800/80">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle size={17} className="text-amber-500 shrink-0" />
+                <h2
+                  className="text-base font-bold text-slate-900 dark:text-slate-100"
+                  data-testid="section-escalated-faults-status"
+                >
+                  Escalated Faults Status
+                </h2>
+              </div>
               <Link
                 to="/checklists"
                 data-testid="activity-see-all"
-                className="icon-button"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors py-1 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
                 title="View Equipment Checklists"
               >
-                <ClipboardCheck size={17} />
+                <span className="hidden sm:inline">View Checklists</span>
+                <ClipboardCheck size={15} />
               </Link>
-            </SectionHead>
-            <div className="activity-list">
+            </div>
+
+            {/* Card Body */}
+            <div className="activity-list flex-1 flex flex-col gap-2.5 mb-4">
               {workstationChecklistFaults.length ? (
                 workstationChecklistFaults.slice(0, 4).map(t => (
-                  <div className="activity-item non-interactive" key={t.id}>
-                    <span className="activity-icon fault-escalated">
+                  <div
+                    className="activity-item non-interactive flex items-start gap-3 p-2.5 rounded-lg border border-transparent hover:border-slate-200/60 dark:hover:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-all"
+                    key={t.id}
+                  >
+                    <span className="activity-icon fault-escalated shrink-0 w-8 h-8 rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200/60 dark:border-amber-800/60 text-amber-600 dark:text-amber-400 flex items-center justify-center mt-0.5">
                       <AlertTriangle size={14} />
                     </span>
-                    <div>
-                      <div className="fault-item-header">
-                        <strong>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate block">
                           {t.number} · {t.asset_tag}
                         </strong>
                         <span className={`fault-routed-pill ${t.category === 'network' ? 'tier2' : 'tier1'}`}>
                           {t.category === 'network' ? 'Tier 2 NOC' : 'Tier 1'}
                         </span>
                       </div>
-                      <p>{t.title}</p>
-                      <small>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 truncate my-0.5">{t.title}</p>
+                      <small className="text-[11px] text-slate-400 dark:text-slate-500 block">
                         Auto-routed to {t.category === 'network' ? 'Network Engineer' : 'Lab Support'} · Read-only
                         tracking
                       </small>
@@ -778,13 +795,25 @@ export default function Dashboard() {
                   </div>
                 ))
               ) : (
-                <div className="empty-subtle">
+                <div className="empty-subtle py-8 text-center text-xs text-slate-400">
                   <span>Zero open workstation faults. All campus equipment inspected and nominal.</span>
                 </div>
               )}
             </div>
-            <div className="activity-footer">
-              <span className="tiny-dot" /> Incident resolution is managed by Tier-2 Network Engineers &amp; Admins
+
+            {/* Card Footer */}
+            <div className="activity-footer flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-xs text-slate-500 pt-3.5 border-t border-slate-200 dark:border-slate-800/80 mt-auto">
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="tiny-dot w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span>Incident resolution managed by Tier-2 Network Engineers &amp; Admins</span>
+              </span>
+              <Link
+                to="/checklists"
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
+              >
+                <span>Inspect</span>
+                <ArrowRight size={12} />
+              </Link>
             </div>
           </section>
         </div>
@@ -952,60 +981,120 @@ export default function Dashboard() {
               </div>
             </section>
 
-            <section className="activity-section">
-              <SectionHead title={user.role === 'engineer' ? 'Assigned Network Incidents' : 'Recent System Activity'}>
+            <section className="activity-section rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-sm flex flex-col justify-between">
+              {/* Card Header */}
+              <div className="flex items-center justify-between gap-3 mb-4 pb-3.5 border-b border-slate-100 dark:border-slate-800/80">
+                <div className="flex items-center gap-2.5">
+                  <Clock size={17} className="text-blue-500 shrink-0" />
+                  <h2
+                    className="text-base font-bold text-slate-900 dark:text-slate-100"
+                    data-testid={
+                      user.role === 'engineer' ? 'section-assigned-network-incidents' : 'section-recent-system-activity'
+                    }
+                  >
+                    {user.role === 'engineer' ? 'Assigned Network Incidents' : 'Recent System Activity'}
+                  </h2>
+                </div>
                 <Link
                   to={user.role === 'admin' ? '/audit' : '/tickets'}
                   data-testid="activity-see-all"
-                  className="icon-button"
-                  title="View all"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors py-1 px-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                  title={user.role === 'admin' ? 'View all audit logs' : 'View all tickets'}
                 >
-                  <ArrowUpRight size={17} />
+                  <span className="hidden sm:inline">View All</span>
+                  <ArrowUpRight size={15} />
                 </Link>
-              </SectionHead>
-              <div className="activity-list">
-                {user.role === 'engineer'
-                  ? networkIncidents.slice(0, 4).map(t => (
+              </div>
+
+              {/* Card Body */}
+              <div className="activity-list flex-1 flex flex-col gap-2.5 mb-4">
+                {user.role === 'engineer' ? (
+                  networkIncidents.length ? (
+                    networkIncidents.slice(0, 4).map(t => (
                       <Link
                         to={`/tickets?ticket=${t.id}`}
                         data-testid={`engineer-incident-${t.id}`}
-                        className="activity-item"
+                        className="activity-item group flex items-start gap-3 p-2.5 rounded-lg border border-transparent hover:border-slate-200/60 dark:hover:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-all"
                         key={t.id}
                       >
-                        <span className="activity-icon">
+                        <span className="activity-icon shrink-0 w-8 h-8 rounded-lg bg-blue-50 dark:bg-blue-950/60 border border-blue-200/60 dark:border-blue-800/60 text-blue-600 dark:text-blue-400 flex items-center justify-center mt-0.5">
                           <Ticket size={14} />
                         </span>
-                        <div>
-                          <strong>
-                            {t.number} · {t.asset_tag}
-                          </strong>
-                          <p>{t.title}</p>
-                          <small>
-                            {t.lab_name} <span>·</span> {time(t.created_at)} MYT
-                          </small>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <strong className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                              {t.number} · {t.asset_tag}
+                            </strong>
+                            <small className="text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                              {time(t.created_at)}
+                            </small>
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 truncate my-0.5">{t.title}</p>
+                          <small className="text-[11px] text-slate-400 dark:text-slate-500 block">{t.lab_name}</small>
                         </div>
                       </Link>
                     ))
-                  : o.activity.slice(0, 4).map((a, i) => (
-                      <div className="activity-item" data-testid={`activity-${a.id}`} key={a.id}>
-                        <span className={`activity-icon activity-${i}`}>
-                          <CheckCheck size={14} />
-                        </span>
-                        <div>
-                          <strong>{a.action}</strong>
-                          <p>{a.detail}</p>
-                          <small>
-                            {a.actor} <span>·</span> {time(a.timestamp)} MYT
+                  ) : (
+                    <div className="empty-subtle py-8 text-center text-xs text-slate-400">
+                      <span>Zero open network incidents. Campus fleet operating nominal.</span>
+                    </div>
+                  )
+                ) : o.activity && o.activity.length ? (
+                  o.activity.slice(0, 4).map((a, i) => (
+                    <div
+                      className="activity-item flex items-start gap-3 p-2.5 rounded-lg border border-transparent hover:border-slate-200/60 dark:hover:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-all"
+                      data-testid={`activity-${a.id}`}
+                      key={a.id}
+                    >
+                      <span
+                        className={`activity-icon shrink-0 w-8 h-8 rounded-lg flex items-center justify-center mt-0.5 ${
+                          i === 0
+                            ? 'bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200/60 dark:border-emerald-800/60 text-emerald-600 dark:text-emerald-400'
+                            : i === 1
+                              ? 'bg-blue-50 dark:bg-blue-950/60 border border-blue-200/60 dark:border-blue-800/60 text-blue-600 dark:text-blue-400'
+                              : 'bg-amber-50 dark:bg-amber-950/60 border border-amber-200/60 dark:border-amber-800/60 text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        <CheckCheck size={14} />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate block">
+                            {a.action}
+                          </strong>
+                          <small className="text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
+                            {time(a.timestamp)}
                           </small>
                         </div>
+                        <p className="text-xs text-slate-600 dark:text-slate-300 truncate my-0.5">{a.detail}</p>
+                        <small className="text-[11px] text-slate-400 dark:text-slate-500 block">{a.actor} · MYT</small>
                       </div>
-                    ))}
+                    </div>
+                  ))
+                ) : (
+                  <div className="empty-subtle py-8 text-center text-xs text-slate-400">
+                    <span>No recent system activity recorded.</span>
+                  </div>
+                )}
               </div>
-              <div className="activity-footer">
-                <span className="tiny-dot" />{' '}
-                {user.role === 'engineer'
-                  ? 'Tier 2 network escalation queue active'
-                  : 'Audit logs recorded and persisted'}
+
+              {/* Card Footer */}
+              <div className="activity-footer flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-xs text-slate-500 pt-3.5 border-t border-slate-200 dark:border-slate-800/80 mt-auto">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="tiny-dot w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  <span>
+                    {user.role === 'engineer'
+                      ? 'Tier 2 network escalation queue active'
+                      : 'Audit logs recorded and persisted'}
+                  </span>
+                </span>
+                <Link
+                  to={user.role === 'admin' ? '/audit' : '/tickets'}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:text-blue-700 dark:hover:text-blue-300 transition-colors"
+                >
+                  <span>{user.role === 'engineer' ? 'View Incidents' : 'View Activity Log'}</span>
+                  <ArrowRight size={12} />
+                </Link>
               </div>
             </section>
           </div>

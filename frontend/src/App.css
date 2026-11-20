@@ -1302,32 +1302,28 @@ button.password-eye-btn:hover {
 
 .activity-section {
   min-width: 0;
-  border-left: 2px solid var(--line);
-  padding-left: 25px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border, var(--line));
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
 }
 
 .activity-list {
-  padding-top: 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .activity-item {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
   position: relative;
-  padding-bottom: 23px;
 }
 
-.activity-item:last-child {
-  padding-bottom: 15px;
-}
-
-.activity-item:not(:last-child):before {
-  content: '';
-  position: absolute;
-  top: 33px;
-  left: 15px;
-  bottom: 2px;
-  border-left: 2px solid var(--line);
+.activity-item:before {
+  display: none !important;
 }
 
 .activity-icon {
@@ -1380,14 +1376,14 @@ button.password-eye-btn:hover {
 }
 
 .activity-footer {
-  border-top: 2px solid var(--line);
+  border-top: 1px solid var(--border, var(--line));
   display: flex;
   align-items: center;
   gap: 7px;
   padding-top: 13px;
   color: var(--faint);
-  font-size: 10px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 550;
 }
 
 .app-footer {
@@ -3698,9 +3694,6 @@ button.password-eye-btn:hover {
     grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
     gap: 18px;
   }
-  .activity-section {
-    padding-left: 18px;
-  }
   .chart-legend {
     gap: 10px;
   }
@@ -3756,8 +3749,8 @@ button.password-eye-btn:hover {
   .activity-section {
     border-left: 0;
     padding-left: 0;
-    border-top: 2px solid var(--line);
-    padding-top: 24px;
+    border-top: 0;
+    padding-top: 0;
   }
   .health-summary {
     margin: 0;
@@ -3766,8 +3759,8 @@ button.password-eye-btn:hover {
     font-size: 10px;
   }
   .activity-list {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
+    display: flex;
+    flex-direction: column;
     gap: 10px;
   }
   .activity-item:before {
