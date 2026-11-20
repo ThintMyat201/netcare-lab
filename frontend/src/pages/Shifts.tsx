@@ -346,7 +346,7 @@ export default function Shifts() {
                           : 'Pending';
 
                   const loc = findLocation(s.lab_name || s.lab_id);
-                  const labRoomText = loc?.code ? `${loc.code} · ${loc.name || s.lab_name}` : s.lab_name;
+                  const labRoomText = loc?.name || s.lab_name;
 
                   return (
                     <tr
