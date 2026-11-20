@@ -268,6 +268,14 @@ def test_ticket_notes_cannot_reassign(client, login):
     assert response.status_code == 422
 
 
+def test_signed_in_user_carries_their_operational_scope(client, login):
+    # Seeded accounts are stored without a scope; sign-in and /me must still report the effective one.
+    assert login(ASSISTANT)["scope"] == "Computing Lab A"
+    assert client.get("/api/auth/me").json()["scope"] == "Computing Lab A"
+    assert "password_hash" not in client.get("/api/auth/me").json()
+    assert login(MIKA)["scope"] == "Computing Lab B"
+
+
 def test_cancelling_twice_writes_one_audit_entry(client, login, mock_db):
     login(ADMIN)
     shift = add_shift(client, day(2, 13), day(2, 17)).json()

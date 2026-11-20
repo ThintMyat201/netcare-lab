@@ -13,7 +13,8 @@ import {
   findLocation,
 } from '../lib/workflow';
 import { PageTitle, Button, Modal, Field, Select, ErrorBox, Loading, Empty, useData } from '../components/shared';
-import { Asset, Checklist, Ticket } from '../lib/types';
+import { Asset, Checklist, Shift, Ticket } from '../lib/types';
+import { dayKeyOf, todayKey } from '../lib/audit';
 
 const categories: [string, string, string, string][] = [
   [
@@ -54,6 +55,16 @@ const LAB_NAMES: Record<string, string> = {
   'lab-4': 'Computing Lab C',
   'lab-3': 'Innovation Lab',
 };
+const LAB_OPTIONS: [string, string][] = [
+  ['lab-1', '[B-04-03] Computing Lab A'],
+  ['lab-2', '[B-04-04] Computing Lab B'],
+  ['lab-4', '[B-04-05] Computing Lab C'],
+  ['lab-3', '[Tech Lab 5-02] Innovation Lab'],
+];
+const LAB_ID_BY_NAME: Record<string, string> = Object.fromEntries(
+  Object.entries(LAB_NAMES).map(([id, name]) => [name, id]),
+);
+const labIdOf = (a: { lab_id?: string; lab_name?: string }) => a.lab_id || LAB_ID_BY_NAME[a.lab_name || ''] || '';
 
 const drafts: Record<string, any> = {};
 
@@ -64,6 +75,24 @@ export default function Checklists() {
   const { data, error, busy, load } = useData<Checklist[]>('/checklists');
   const assets = useData<Asset[]>('/assets');
   const ticketsData = useData<Ticket[]>('/tickets');
+  const shiftsData = useData<Shift[]>('/shifts');
+
+  // IT Assistants see only their own task list: their home lab (operational scope) plus the labs of
+  // their shifts today (MYT) that are not cancelled or completed. Administrators see every lab.
+  const myLabIds = useMemo<Set<string> | null>(() => {
+    if (!isAssistant) return null;
+    const ids = new Set<string>();
+    const home = LAB_ID_BY_NAME[user.scope || ''];
+    if (home) ids.add(home);
+    const today = todayKey();
+    for (const s of shiftsData.data || []) {
+      if (s.assistant_id !== user.id || s.cancelled || s.completed_at || s.status === 'cancelled') continue;
+      if (dayKeyOf(s.start) === today || dayKeyOf(s.end) === today) ids.add(s.lab_id);
+    }
+    return ids;
+  }, [isAssistant, user.scope, user.id, shiftsData.data]);
+  const inMyLabs = (a: { lab_id?: string; lab_name?: string }) => !myLabIds || myLabIds.has(labIdOf(a));
+  const labOptions = myLabIds ? LAB_OPTIONS.filter(([id]) => myLabIds.has(id)) : LAB_OPTIONS;
 
   const initialLabParam = params.get('lab') || 'all';
   const [labFilter, setLabFilter] = useState(initialLabParam);
@@ -109,6 +138,13 @@ export default function Checklists() {
     drafts[user.id] = draft;
   }, [draft, user.id]);
 
+  useEffect(() => {
+    if (!myLabIds || (!shiftsData.data && !shiftsData.error)) return;
+    if (labFilter !== 'all' && !myLabIds.has(labFilter)) setLabFilter('all');
+    if (myLabIds.size && !myLabIds.has(mapLab))
+      setMapLab(labFilter !== 'all' && myLabIds.has(labFilter) ? labFilter : [...myLabIds][0]);
+  }, [myLabIds, labFilter, mapLab, shiftsData.data, shiftsData.error]);
+
   const allChecklists = useMemo(
     () => mergeChecklists(data),
     [data, version], // eslint-disable-line react-hooks/exhaustive-deps
@@ -120,20 +156,27 @@ export default function Checklists() {
   );
 
   useEffect(() => {
-    if (!isAssistant || !assets.data) return;
+    // Wait for today's shifts so a shift-lab link isn't mistaken for an out-of-scope workstation.
+    if (!isAssistant || !assets.data || (!shiftsData.data && !shiftsData.error)) return;
     const requestedAsset = params.get('asset');
-    if (requestedAsset && !draft.asset_id) {
+    const requested = requestedAsset && assets.data.find(a => a.id === requestedAsset);
+    if (draft.asset_id) {
+      const current = assets.data.find(a => a.id === draft.asset_id);
+      if (current && !inMyLabs(current)) setDraft(prev => ({ ...prev, asset_id: '' }));
+      return;
+    }
+    if (requested && inMyLabs(requested)) {
       setDraft(prev => ({ ...prev, asset_id: requestedAsset }));
       return;
     }
     const targetLab = params.get('lab');
-    if (targetLab && !draft.asset_id) {
+    if (targetLab && (!myLabIds || myLabIds.has(targetLab))) {
       const prog = getLabInspectionProgress(targetLab, LAB_NAMES[targetLab] || '', allChecklists, assets.data);
       if (prog.nextUnchecked) {
         setDraft(prev => ({ ...prev, asset_id: prog.nextUnchecked.id }));
       }
     }
-  }, [isAssistant, assets.data, params, allChecklists, draft.asset_id]);
+  }, [isAssistant, assets.data, params, allChecklists, draft.asset_id, myLabIds, shiftsData.error]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeAsset = useMemo(() => {
     return assets.data?.find(a => a.id === draft.asset_id);
@@ -388,7 +431,7 @@ export default function Checklists() {
     setSuccess(null);
     let targetAssetId = preselectedAssetId;
     if (!targetAssetId) {
-      if (labFilter !== 'all' && assets.data) {
+      if (labFilter !== 'all' && assets.data && (!myLabIds || myLabIds.has(labFilter))) {
         const prog = getLabInspectionProgress(labFilter, LAB_NAMES[labFilter] || '', allChecklists, assets.data);
         if (prog.nextUnchecked) targetAssetId = prog.nextUnchecked.id;
       }
@@ -409,7 +452,7 @@ export default function Checklists() {
   };
 
   const batchVerifyLab = async () => {
-    if (!isAssistant || !assets.data) return;
+    if (!isAssistant || !assets.data || (myLabIds && !myLabIds.has(mapLab))) return;
     setBatchBusy(true);
     setBatchNotice('');
     const targetLabName = LAB_NAMES[mapLab] || 'Computing Lab A';
@@ -464,7 +507,7 @@ export default function Checklists() {
   };
 
   const allWorkstations = useMemo(() => {
-    const pcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived);
+    const pcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived && inMyLabs(a));
     return pcs.map(pc => {
       const activeTicket = allTickets.find(
         t => t.status !== 'resolved' && (t.asset_id === pc.id || t.asset_tag === pc.tag),
@@ -491,7 +534,7 @@ export default function Checklists() {
         submittedAt: latestCheck?.created_at || null,
       };
     });
-  }, [assets.data, allTickets, allChecklists]);
+  }, [assets.data, allTickets, allChecklists, myLabIds]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredWorkstations = useMemo(() => {
     return allWorkstations.filter(w => {
@@ -506,11 +549,11 @@ export default function Checklists() {
   }, [allWorkstations, labFilter, outcomeFilter]);
 
   const selectableWorkstations = useMemo(() => {
-    const pcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived);
+    const pcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived && inMyLabs(a));
     if (labFilter === 'all') return pcs;
     const inLab = pcs.filter(a => a.lab_id === labFilter || a.lab_name === LAB_NAMES[labFilter]);
     return inLab.length ? inLab : pcs;
-  }, [assets.data, labFilter]);
+  }, [assets.data, labFilter, myLabIds]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
@@ -571,15 +614,16 @@ export default function Checklists() {
             if (e.target.value !== 'all') setMapLab(e.target.value);
           }}
         >
-          <option value="all">All Campus Labs</option>
-          <option value="lab-1">[B-04-03] Computing Lab A</option>
-          <option value="lab-2">[B-04-04] Computing Lab B</option>
-          <option value="lab-4">[B-04-05] Computing Lab C</option>
-          <option value="lab-3">[Tech Lab 5-02] Innovation Lab</option>
+          <option value="all">{isAssistant ? 'All My Labs' : 'All Campus Labs'}</option>
+          {labOptions.map(([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
         </Select>
       </div>
 
-      {busy && !data ? (
+      {(busy && !data) || (isAssistant && shiftsData.busy && !shiftsData.data) ? (
         <Loading />
       ) : filteredWorkstations.length ? (
         <div className="checklists-table-card-wrapper w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
@@ -715,7 +759,13 @@ export default function Checklists() {
           </div>
         </div>
       ) : (
-        <Empty text="No equipment inspections match the selected filters." />
+        <Empty
+          text={
+            isAssistant && myLabIds && !myLabIds.size
+              ? 'No lab is assigned to you today. Your home lab and shift labs will appear here.'
+              : 'No equipment inspections match the selected filters.'
+          }
+        />
       )}
 
       {isAssistant && (

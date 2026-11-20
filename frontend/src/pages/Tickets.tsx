@@ -68,11 +68,19 @@ export default function Tickets() {
     [list.data, version], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
+  // Network Engineers work only their own queue: tickets an administrator (or they themselves) assigned to them.
+  // Unassigned tickets and other people's tickets stay with the administrator's overview.
+  const isEngineer = user.role === 'engineer';
+  const visibleTickets = useMemo(
+    () => (isEngineer ? allTickets.filter(t => t.assigned_to === user.id) : allTickets),
+    [allTickets, isEngineer, user.id],
+  );
+
   useEffect(() => {
-    if (allTickets.length && params.get('ticket')) {
-      setSelected(allTickets.find(t => t.id === params.get('ticket') || t.number === params.get('ticket')) || null);
+    if (visibleTickets.length && params.get('ticket')) {
+      setSelected(visibleTickets.find(t => t.id === params.get('ticket') || t.number === params.get('ticket')) || null);
     }
-  }, [allTickets, params]);
+  }, [visibleTickets, params]);
 
   const report = async (e: any) => {
     e.preventDefault();
@@ -82,7 +90,12 @@ export default function Tickets() {
       const r = await api.post('/incidents', form);
       const enriched = enrichTicket(r.data);
       saveLocalTicket(enriched);
-      setCreated(`Issue reported and linked to ticket ${enriched.number} (${enriched.tier}).`);
+      setCreated(
+        `Issue reported and linked to ticket ${enriched.number} (${enriched.tier}).` +
+          (isEngineer && enriched.assigned_to !== user.id
+            ? ' It will appear in your list once an administrator assigns it to you.'
+            : ''),
+      );
       setOpen(false);
       setSelected(enriched);
       setForm({ asset_id: '', category: 'network', title: '', description: '', priority: 'medium' });
@@ -106,7 +119,7 @@ export default function Tickets() {
     ['resolved', 'Resolved'],
   ];
 
-  const rows = allTickets.filter(
+  const rows = visibleTickets.filter(
     t =>
       matchesFilter(t, filter) &&
       (t.number + ' ' + t.title + ' ' + t.asset_tag + ' ' + (t.tier || ''))
@@ -116,7 +129,7 @@ export default function Tickets() {
 
   return (
     <>
-      <PageTitle title="Incident Tickets">
+      <PageTitle title={isEngineer ? 'My Assigned Tickets' : 'Incident Tickets'}>
         <Button
           variant="primary"
           id="report-incident"
@@ -151,7 +164,7 @@ export default function Tickets() {
               onClick={() => setFilter(key)}
             >
               {label}
-              <span>{allTickets.filter(t => matchesFilter(t, key)).length}</span>
+              <span>{visibleTickets.filter(t => matchesFilter(t, key)).length}</span>
             </button>
           ))}
         </div>
@@ -281,7 +294,13 @@ export default function Tickets() {
           </div>
         </div>
       ) : (
-        <Empty text="No tickets match the selected filter." />
+        <Empty
+          text={
+            isEngineer && !visibleTickets.length
+              ? 'No tickets are assigned to you right now.'
+              : 'No tickets match the selected filter.'
+          }
+        />
       )}
 
       <Modal open={open} onClose={setOpen} title="Report an Issue" id="incident-dialog">

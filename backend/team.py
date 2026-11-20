@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field, EmailStr
 from pymongo.errors import DuplicateKeyError
-from core import db, uid, stamp, audit, authorize, Document, Input
+from core import db, uid, stamp, audit, authorize, Document, Input, USER_SCOPES, ROLE_DEFAULT_SCOPE
 from auth import current, hash_password, public
 
 router = APIRouter(prefix='/api')
@@ -36,42 +36,6 @@ class UserPatch(Input):
     password: str | None = Field(default=None, min_length=10, max_length=72)
 
 
-USER_SCOPES = [
-    'All Campus Systems',
-    'Campus Core Network',
-    'Core & AP Telemetry',
-    'Computing Lab A',
-    'Computing Lab B',
-    'Computing Lab C',
-    'Innovation Lab',
-]
-
-
-SEED_USER_SCOPES = {
-    'owner': 'All Campus Systems',
-    'admin': 'All Campus Systems',
-    'engineer': 'Campus Core Network',
-    'eng-2': 'Core & AP Telemetry',
-    'assistant': 'Computing Lab A',
-    'asst-2': 'Computing Lab B',
-    'asst-3': 'Innovation Lab',
-    'asst-4': 'Computing Lab A',
-    'asst-5': 'Computing Lab B',
-}
-
-
-ROLE_DEFAULT_SCOPE = {'admin': 'All Campus Systems', 'engineer': 'Core & AP Telemetry', 'assistant': 'Computing Lab A'}
-
-
-def _with_scope(u):
-    if u.get('scope'):
-        return u
-    return {
-        **u,
-        'scope': SEED_USER_SCOPES.get(u.get('id'), ROLE_DEFAULT_SCOPE.get(u.get('role'), 'All Campus Systems')),
-    }
-
-
 def _check_scope(scope):
     if scope is not None and scope not in USER_SCOPES:
         raise HTTPException(422, 'Choose a valid primary assignment / scope.')
@@ -85,7 +49,7 @@ def _is_protected(target, user):
 async def users(user=Depends(current)):
     await authorize(user, 'users')
     rows = await db.users.find({}, {'_id': 0, 'password_hash': 0}).sort('created_at', 1).to_list(500)
-    return [public(_with_scope(u)) for u in rows]
+    return [public(u) for u in rows]
 
 
 @router.post('/users', response_model=Document)
@@ -146,7 +110,7 @@ async def update_user(id: str, body: UserPatch, user=Depends(current)):
         changes['password_hash'] = hash_password(changes.pop('password'))
     changes = {k: v for k, v in changes.items() if k == 'password_hash' or target.get(k) != v}
     if not changes:
-        return public(_with_scope(target))
+        return public(target)
     try:
         await db.users.update_one({'id': id}, {'$set': changes})
     except DuplicateKeyError:
@@ -176,7 +140,7 @@ async def update_user(id: str, body: UserPatch, user=Depends(current)):
         f'{changes.get("name", target["name"])} · ' + ', '.join(_desc(k, v) for k, v in changes.items()),
         id,
     )
-    return public(_with_scope(await db.users.find_one({'id': id}, {'_id': 0, 'password_hash': 0})))
+    return public(await db.users.find_one({'id': id}, {'_id': 0, 'password_hash': 0}))
 
 
 @router.delete('/users/{id}', response_model=Document)

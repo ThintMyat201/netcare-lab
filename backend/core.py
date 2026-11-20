@@ -62,6 +62,44 @@ async def audit(user, action, detail, resource_id=None):
     )
 
 
+# Operational scope: where a team member works (home lab for IT Assistants).
+USER_SCOPES = [
+    'All Campus Systems',
+    'Campus Core Network',
+    'Core & AP Telemetry',
+    'Computing Lab A',
+    'Computing Lab B',
+    'Computing Lab C',
+    'Innovation Lab',
+]
+
+
+SEED_USER_SCOPES = {
+    'owner': 'All Campus Systems',
+    'admin': 'All Campus Systems',
+    'engineer': 'Campus Core Network',
+    'eng-2': 'Core & AP Telemetry',
+    'assistant': 'Computing Lab A',
+    'asst-2': 'Computing Lab B',
+    'asst-3': 'Innovation Lab',
+    'asst-4': 'Computing Lab A',
+    'asst-5': 'Computing Lab B',
+}
+
+
+ROLE_DEFAULT_SCOPE = {'admin': 'All Campus Systems', 'engineer': 'Core & AP Telemetry', 'assistant': 'Computing Lab A'}
+
+
+def with_scope(u):
+    """A user's operational scope, falling back to seeded / per-role defaults for accounts stored without one."""
+    if u.get('scope'):
+        return u
+    return {
+        **u,
+        'scope': SEED_USER_SCOPES.get(u.get('id'), ROLE_DEFAULT_SCOPE.get(u.get('role'), 'All Campus Systems')),
+    }
+
+
 PERMS = {
     # Administrators oversee and assign incidents; engineers do the hands-on start/resolve work ('tickets').
     'admin': {'view', 'inventory', 'users', 'shifts', 'ack', 'incident', 'assign', 'simulate', 'audit', 'reports'},

@@ -5,7 +5,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Request, Response, Depends, HTTPException
 from pydantic import BaseModel, EmailStr, Field
 from pymongo import ReturnDocument
-from core import db, now, uid, audit, DEMO
+from core import db, now, uid, audit, DEMO, with_scope
 
 router = APIRouter(prefix='/api/auth')
 
@@ -19,7 +19,7 @@ def check_password(value, hashed):
 
 
 def public(user):
-    return {k: v for k, v in user.items() if k not in ['_id', 'password_hash']}
+    return {k: v for k, v in with_scope(user).items() if k not in ['_id', 'password_hash']}
 
 
 class Login(BaseModel):
@@ -138,7 +138,7 @@ async def demo(body: DemoLogin, request: Request, response: Response):
 
 @router.get('/me')
 async def me(user=Depends(current)):
-    return user
+    return public(user)
 
 
 @router.patch('/profile')
