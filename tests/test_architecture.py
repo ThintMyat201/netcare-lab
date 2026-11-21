@@ -16,7 +16,7 @@ ALLOWED = {
     "tickets": {"core", "auth", "inventory"},
     "monitoring": {"core", "auth"},
     "reporting": {"core", "auth", "roster", "tickets", "monitoring"},
-    "seed": {"core", "auth", "campus", "monitoring"},
+    "seed": {"core", "auth", "campus", "monitoring", "roster"},
     "reset_demo": {"core", "seed"},
     "server": {"core", "seed", "auth", "inventory", "team", "roster", "tickets", "monitoring", "reporting"},
 }

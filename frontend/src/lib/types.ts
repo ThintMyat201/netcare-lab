@@ -56,79 +56,85 @@ export interface AccessPoint extends Asset {
 
 export interface TicketEvent {
   actor: string;
+  actor_id?: string;
   action: string;
   notes?: string;
   timestamp: string;
 }
+
+/** Each status says whose turn it is (backend/core.py → TICKET_NEXT_STEP). */
+export type TicketStatus = 'new' | 'assigned' | 'in_progress' | 'resolved' | 'closed';
+export type Priority = 'low' | 'medium' | 'high';
 
 export interface Ticket {
   id: string;
   number: string;
   asset_id: string;
   asset_tag: string;
-  asset_name?: string;
   asset_kind?: string;
   lab_id?: string;
   lab_name: string;
   category: string;
+  /** The inspection checks that failed (empty for tickets an administrator or the monitoring logged). */
+  failed_checks?: string[];
   title: string;
   description: string;
-  status: 'open' | 'in_progress' | 'resolved' | string;
-  priority: 'low' | 'medium' | 'high' | string;
-  tier?: string;
-  tier_code?: 'tier1' | 'tier2' | string;
-  assigned_role?: string;
-  assigned_name?: string;
-  assigned_to?: string;
-  active_key?: string;
+  status: TicketStatus;
+  priority: Priority;
+  /** When the fix is due: report time + the priority's service level. */
+  due_at?: string;
+  assigned_to?: string | null;
+  assigned_name?: string | null;
+  assigned_at?: string;
+  started_at?: string;
+  resolved_at?: string;
+  closed_at?: string;
+  resolution_notes?: string;
   reporter_ids?: string[];
+  report_count?: number;
   created_by?: string;
+  created_by_name?: string;
   created_at: string;
   updated_at?: string;
-  resolved_at?: string;
-  resolution_notes?: string;
   events?: TicketEvent[];
   synthetic?: boolean;
   scenario?: string;
-}
-
-/** The short ticket reference a checklist keeps for each failed check. */
-export interface ChecklistTicketRef {
-  id: string;
-  number: string;
-  category?: string;
-  tier?: string;
-  assigned_role?: string;
-  assigned_name?: string;
-  /** Only present when the browser stored the whole ticket. */
-  status?: string;
+  /** Only on POST /tickets: false when the report was added to the device's open ticket. */
+  created?: boolean;
 }
 
 export type CheckResult = 'pass' | 'fail';
 
+/** The short ticket reference an inspection keeps when it reported a fault. */
+export interface TicketRef {
+  id: string;
+  number: string;
+  status?: TicketStatus;
+  /** True when this inspection opened the ticket, false when it was added to the PC's open one. */
+  new?: boolean;
+}
+
 export interface Checklist {
   id: string;
-  // Missing on batch verifications that only exist in this browser.
-  request_id?: string;
+  request_id: string;
   asset_id: string;
   asset_tag: string;
   lab_id?: string;
   lab_name: string;
-  /** The acknowledged shift this inspection was done on (server-recorded). */
-  shift_id?: string;
+  /** The on-duty shift this inspection was done on. */
+  shift_id: string;
   checks: Record<string, CheckResult>;
+  failed_checks: string[];
   notes: string;
-  result: 'passed' | 'failed' | string;
-  tickets: (ChecklistTicketRef | Ticket)[];
+  result: 'passed' | 'failed';
+  ticket: TicketRef | null;
   created_by: string;
   created_by_name?: string;
   created_at: string;
   replayed?: boolean;
-  fault_tier?: string;
-  assigned_role?: string | null;
-  assigned_name?: string | null;
-  summary?: string;
 }
+
+export type ShiftState = 'scheduled' | 'on_duty' | 'completed' | 'missed' | 'cancelled';
 
 export interface Shift {
   id: string;
@@ -138,21 +144,41 @@ export interface Shift {
   lab_name: string;
   start: string;
   end: string;
-  acknowledged_at: string | null;
-  completed_at?: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  handover_summary?: string;
   handover_notes?: string;
   cancelled: boolean;
   created_at?: string;
   created_by?: string;
-  status?: string;
-  /** Server-computed: workstations in the lab, how many were inspected on this shift, faults those logged. */
-  workstations?: number;
-  inspected?: number;
-  faults_logged?: number;
-  // Added by normalizeCampusShifts
-  shift_label?: string;
-  shift_window?: string;
-  lifecycle?: 'pending_ack' | 'in_progress' | 'completed' | 'cancelled';
+  /** Server-computed (backend/core.py → shift_state, can_start). */
+  state: ShiftState;
+  can_start: boolean;
+  /** On duty past the planned end time: the assistant still has to end it. */
+  overdue: boolean;
+  /** PCs in the lab, how many were inspected on this shift, how many of those had a fault. */
+  workstations: number;
+  inspected: number;
+  faults: number;
+}
+
+/** GET /shifts/{id}/board: the shift's inspection worklist. */
+export interface BoardPc {
+  id: string;
+  tag: string;
+  name: string;
+  model?: string;
+  ip?: string;
+  placement?: string;
+  lab_id: string;
+  lab_name: string;
+  inspection: Pick<Checklist, 'id' | 'result' | 'failed_checks' | 'checks' | 'notes' | 'created_at' | 'ticket'> | null;
+  open_ticket: Pick<Ticket, 'id' | 'number' | 'status' | 'priority' | 'title' | 'assigned_name'> | null;
+}
+
+export interface ShiftBoard {
+  shift: Shift;
+  pcs: BoardPc[];
 }
 
 export interface Alert {
@@ -209,41 +235,49 @@ export interface AuditEntry {
   timestamp: string;
 }
 
+export type TicketCounts = Record<TicketStatus, number> & { overdue: number };
+
 export interface Overview {
-  tickets: Ticket[];
-  open_tickets: number;
-  resolved_tickets: number;
-  checklists: number;
-  shifts: Shift[];
+  tickets: TicketCounts;
+  recent_tickets: Ticket[];
+  shifts_today: Shift[];
+  on_duty: number;
   activity: AuditEntry[];
 }
 
 export interface ReportLab {
   id: string;
   name: string;
-  assets: number;
+  pcs: number;
   inspections: number;
-  passed_inspections: number;
+  failed: number;
   open_tickets: number;
-  open_only: number;
-  in_progress_only: number;
+}
+
+export interface ReportEngineer {
+  id: string;
+  name: string;
+  active: boolean;
+  to_do: number;
+  resolved: number;
+  minutes_to_fix: number | null;
 }
 
 export interface Report {
   generated_at: string;
-  tickets_total: number;
-  open: number;
-  in_progress: number;
-  resolved: number;
-  tier1_tickets: number;
-  tier2_tickets: number;
-  checklists_total: number;
-  passed: number;
-  failed: number;
-  missed_acknowledgements: number;
-  acknowledged_shifts: number;
-  mean_resolution_minutes: number | null;
+  days: number | null;
+  tickets: TicketCounts & { total: number; by_category: Record<string, number>; by_priority: Record<string, number> };
+  timing: {
+    minutes_to_assign: number | null;
+    minutes_to_fix: number | null;
+    minutes_to_close: number | null;
+    fixed_within_due: number;
+    fixed: number;
+  };
+  inspections: { total: number; passed: number; failed: number };
+  shifts: Record<ShiftState, number> & { total: number };
   labs: ReportLab[];
+  engineers: ReportEngineer[];
 }
 
 export interface Diagnosis {

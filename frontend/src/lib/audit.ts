@@ -36,8 +36,9 @@ export function categorize(action = ''): CategoryKey {
     return 'security';
   if (a.startsWith('team member')) return 'team';
   if (a.startsWith('shift')) return 'shifts';
-  if (a.startsWith('checklist') || a.includes('inspection')) return 'inspections';
-  if (a.startsWith('ticket') || a.startsWith('incident') || a.startsWith('investigation')) return 'incidents';
+  if (a.startsWith('checklist') || a.includes('inspect')) return 'inspections';
+  if (a.startsWith('ticket') || a.startsWith('incident') || a.startsWith('fault') || a === 'work started')
+    return 'incidents';
   if (a.startsWith('scenario') || a.startsWith('device') || a.includes('remediat')) return 'network';
   if (a.startsWith('asset') || a.startsWith('location')) return 'inventory';
   return 'system';

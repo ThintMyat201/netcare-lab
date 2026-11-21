@@ -29,41 +29,65 @@ def stamp():
     return now().isoformat()
 
 
-DUTY_STATES = ('upcoming', 'awaiting_ack', 'missed', 'accepted', 'on_duty', 'handover_due', 'completed', 'cancelled')
+def campus_time(value):
+    """A timestamp (ISO string or datetime) as an aware datetime in campus time; naive values are campus time."""
+    dt = datetime.fromisoformat(value) if isinstance(value, str) else value
+    return (dt if dt.tzinfo else dt.replace(tzinfo=CAMPUS_TZ)).astimezone(CAMPUS_TZ)
 
 
-def duty_state(shift, at=None):
-    """Where a shift stands for its assistant: the one rule both modules use.
+# ---- Shift Schedule ---------------------------------------------------------------------------------------------
+SHIFT_STATES = ('scheduled', 'on_duty', 'completed', 'missed', 'cancelled')
+EARLY_START = timedelta(minutes=30)  # an assistant may start a shift up to 30 minutes before it begins
+MAX_SHIFT_HOURS = 12
 
-    on_duty       acknowledged, not handed over, and the shift falls on today's campus day → may inspect
-    accepted      acknowledged ahead of a future day
-    handover_due  acknowledged on an earlier day but never handed over → may only hand over
-    awaiting_ack  started (or starts today) without acknowledgement
-    upcoming      a later day, not yet acknowledged
-    missed        ended without ever being acknowledged
-    completed / cancelled
+
+def shift_state(shift, at=None):
+    """Where a shift stands. The Shift Schedule and the Equipment Checklist both follow this one rule.
+
+    scheduled  assigned by an administrator, not started yet
+    on_duty    started by its assistant and not ended yet: the assistant may inspect that lab's PCs
+    completed  ended with a handover
+    missed     its end time passed and it was never started
+    cancelled  cancelled by an administrator before it started
     """
     at = at or now()
     if shift.get('cancelled'):
         return 'cancelled'
     if shift.get('completed_at'):
         return 'completed'
-    start = datetime.fromisoformat(shift['start'])
-    end = datetime.fromisoformat(shift['end'])
-    if start.tzinfo is None:
-        start = start.replace(tzinfo=CAMPUS_TZ)
-    if end.tzinfo is None:
-        end = end.replace(tzinfo=CAMPUS_TZ)
-    start = start.astimezone(CAMPUS_TZ)
-    end = end.astimezone(CAMPUS_TZ)
-    day_start = at.astimezone(CAMPUS_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
-    day_end = day_start + timedelta(days=1)
-    today = start < day_end and end > day_start
-    if shift.get('acknowledged_at') or shift.get('status') == 'acknowledged':
-        return 'on_duty' if today else ('handover_due' if end <= day_start else 'accepted')
-    if end <= at:
+    if shift.get('started_at'):
+        return 'on_duty'
+    if campus_time(shift['end']) <= at:
         return 'missed'
-    return 'awaiting_ack' if today else 'upcoming'
+    return 'scheduled'
+
+
+def can_start(shift, at=None):
+    """A scheduled shift can be started from 30 minutes before its start time until its end time."""
+    at = at or now()
+    return shift_state(shift, at) == 'scheduled' and campus_time(shift['start']) - EARLY_START <= at
+
+
+# ---- Incident tickets -------------------------------------------------------------------------------------------
+# Each status says whose turn it is.
+TICKET_STATUSES = ('new', 'assigned', 'in_progress', 'resolved', 'closed')
+TICKET_NEXT_STEP = {
+    'new': 'Administrator assigns an engineer',
+    'assigned': 'Engineer starts work',
+    'in_progress': 'Engineer fixes the fault',
+    'resolved': 'Administrator verifies the fix',
+    'closed': 'Done',
+}
+OPEN_STATUSES = ('new', 'assigned', 'in_progress', 'resolved')  # still on someone's to-do list
+WORK_STATUSES = ('new', 'assigned', 'in_progress')  # not fixed yet: these can be overdue
+# Service level by priority: how long a fault may take from report to fix.
+SLA_HOURS = {'high': 4, 'medium': 24, 'low': 72}
+# One open ticket per device: an open ticket carries active_key = its asset id (a unique index), released on close.
+
+
+def due_at(created_at, priority):
+    """When a ticket of this priority must be fixed, counted from the moment the fault was reported."""
+    return (campus_time(created_at) + timedelta(hours=SLA_HOURS[priority])).isoformat()
 
 
 def uid():
@@ -138,23 +162,20 @@ def with_scope(u):
 
 
 PERMS = {
-    # Administrators plan, oversee and assign; they do no hands-on work (no 'ack', 'tickets' or 'remediate').
-    'admin': {'view', 'inventory', 'users', 'shifts', 'incident', 'assign', 'simulate', 'audit', 'reports'},
-    # Engineers fix every fault (Tier 1 PC/device and Tier 2 network/AP) and use the network tools.
-    'engineer': {'view', 'incident', 'tickets', 'simulate', 'remediate'},
-    # Assistants work their shifts, inspect workstations and report faults; engineers fix them.
-    'assistant': {'view', 'ack', 'checklist', 'incident'},
+    # Administrators plan shifts, dispatch tickets to engineers, verify fixes, and run the system.
+    'admin': {'view', 'inventory', 'users', 'shifts', 'report', 'dispatch', 'verify', 'simulate', 'audit', 'reports'},
+    # Network Engineers fix the tickets an administrator assigned to them, and use the network tools.
+    'engineer': {'view', 'fix', 'simulate', 'remediate'},
+    # IT Assistants work their own shifts, inspect PCs and report faults. Nothing else.
+    'assistant': {'view', 'duty', 'inspect'},
     'scheduler': {'maintain'},
 }
 
 
-async def authorize(user, action, resource=None):
+async def authorize(user, action):
     if action not in PERMS.get(user.get('role'), set()):
         await audit(user, 'Access denied', action)
         raise HTTPException(403, 'Your role cannot perform this action.')
-    if resource and action == 'ack' and resource['assistant_id'] != user['id']:
-        await audit(user, 'Access denied', 'Reminder belongs to another assistant')
-        raise HTTPException(404, 'Reminder not found.')
 
 
 @asynccontextmanager
@@ -194,7 +215,6 @@ async def indexes():
     )
     await db.checklists.create_index([('created_by', 1), ('request_id', 1)], unique=True)
     await db.alerts.create_index('active_key', unique=True, partialFilterExpression={'active_key': {'$type': 'string'}})
-    await db.reminders.create_index('shift_id', unique=True)
     await db.telemetry.create_index([('asset_id', 1), ('timestamp', 1)], unique=True)
     await db.telemetry.create_index('expires_at', expireAfterSeconds=0)
     await db.sessions.create_index('expires_at', expireAfterSeconds=0)

@@ -265,8 +265,10 @@ def test_simulation_lifecycle_alerts_tickets_and_baseline_restoration(monkeypatc
         assert len(active_alerts) == 4
         assert all(al["status"] == "offline" and al["severity"] == "high" for al in active_alerts)
 
-        open_tickets = await fake_db.tickets.find({"status": "open", "synthetic": True}).to_list(10)
-        assert len(open_tickets) >= 1
+        # A simulated AP fault reports itself: a New ticket waits in the administrator's queue, unassigned.
+        new_tickets = await fake_db.tickets.find({"status": "new", "synthetic": True}).to_list(10)
+        assert len(new_tickets) >= 1
+        assert all(t["assigned_to"] is None and t["active_key"] == t["asset_id"] for t in new_tickets)
         assert any(a["actor"] == "Alex Morgan" and "outage" in a["detail"] for a in fake_db.audit.docs)
 
         # 2. Trigger Telemetry Interruption on ap-05
@@ -302,8 +304,9 @@ def test_simulation_lifecycle_alerts_tickets_and_baseline_restoration(monkeypatc
             assert "degradation_progress" not in a
             assert "flap_state" not in a
 
-        unresolved_sim_tickets = await fake_db.tickets.find({"synthetic": True, "status": "open"}).to_list(20)
-        assert len(unresolved_sim_tickets) == 0
+        still_open = {"$in": ["new", "assigned", "in_progress", "resolved"]}
+        assert await fake_db.tickets.find({"synthetic": True, "status": still_open}).to_list(20) == []
+        assert await fake_db.tickets.find({"synthetic": True, "status": "closed"}).to_list(20)
 
     asyncio.run(_run())
 
@@ -342,15 +345,15 @@ def test_checklist_rbac_restricts_submission_to_assistants(monkeypatch):
     fake_db = FakeDB()
     monkeypatch.setattr(core, "db", fake_db)
 
-    assert "checklist" in core.PERMS["assistant"]
-    assert "checklist" not in core.PERMS["admin"]
-    assert "checklist" not in core.PERMS["engineer"]
+    assert "inspect" in core.PERMS["assistant"]
+    assert "inspect" not in core.PERMS["admin"]
+    assert "inspect" not in core.PERMS["engineer"]
 
     async def _run():
-        await core.authorize({"id": "assistant", "name": "Jamie Santos", "role": "assistant"}, "checklist")
+        await core.authorize({"id": "assistant", "name": "Jamie Santos", "role": "assistant"}, "inspect")
         for role in ("admin", "engineer"):
             try:
-                await core.authorize({"id": role, "name": role.title(), "role": role}, "checklist")
+                await core.authorize({"id": role, "name": role.title(), "role": role}, "inspect")
                 assert False, f"{role} should not be authorized for checklist submission"
             except HTTPException as exc:
                 assert exc.status_code == 403

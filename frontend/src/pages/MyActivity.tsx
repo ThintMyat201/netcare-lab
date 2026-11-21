@@ -3,16 +3,17 @@ import { Link } from 'react-router-dom';
 import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, ClipboardCheck, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context';
 import { Button, Empty, ErrorBox, Loading, PageTitle, useData } from '../components/shared';
+import { MyShiftCard } from '../components/ShiftActions';
 import { addDays, auditPath, dayHeading, formatClock, splitReferences, todayKey } from '../lib/audit';
-import { AuditEntry } from '../lib/types';
+import { AuditEntry, Shift } from '../lib/types';
 
 /** The work an IT Assistant contributes: inspecting, reporting faults and running shifts.
  *  (Engineers fix the faults; sign-ins, refusals and profile edits are left out.) */
 type Kind = 'inspection' | 'fault' | 'shift';
 const KIND_OF: [RegExp, Kind][] = [
-  [/^checklist submitted$/i, 'inspection'],
-  [/^incident reported$/i, 'fault'],
-  [/^shift (acknowledged|completed)$/i, 'shift'],
+  [/^(pc inspected|checklist submitted)$/i, 'inspection'],
+  [/^(fault reported|incident reported)$/i, 'fault'],
+  [/^shift (started|completed|acknowledged)$/i, 'shift'],
 ];
 const kindOf = (action = ''): Kind | null => KIND_OF.find(([re]) => re.test(action))?.[1] ?? null;
 
@@ -22,17 +23,19 @@ const KIND_STYLE: Record<Kind, { icon: typeof ClipboardCheck; tone: string }> = 
   shift: { icon: CalendarDays, tone: 'text-violet-600 dark:text-violet-300 bg-violet-500/10' },
 };
 
-// backend/tickets.py: 'Checklist submitted' detail is "<tag> · <passed|failed> · <n> ticket(s)"
+// backend/tickets.py: a 'PC inspected' detail is "<tag> · all checks passed" or "<tag> · fault: <checks> · INC-n"
 const checklistOutcome = (detail = '') => {
-  const m = detail.match(/·\s*(passed|failed)\s*·\s*(\d+)\s*ticket/i);
-  return { failed: m?.[1]?.toLowerCase() === 'failed', tickets: m ? Number(m[2]) : 0 };
+  const failed = /·\s*fault:/i.test(detail) || /·\s*failed\s*·/i.test(detail);
+  return { failed, tickets: failed ? 1 : 0 };
 };
 
 /** Readable wording for the backend's action names. */
 const label = (a: AuditEntry) => {
-  if (/^checklist submitted$/i.test(a.action))
-    return checklistOutcome(a.detail).failed ? 'Inspection · fault found' : 'Inspection passed';
-  if (/^incident reported$/i.test(a.action)) return 'Reported a fault';
+  if (kindOf(a.action) === 'inspection')
+    return checklistOutcome(a.detail).failed ? 'Inspected a PC · fault reported' : 'Inspected a PC · all OK';
+  if (kindOf(a.action) === 'fault') return 'Reported a fault';
+  if (/^shift started$/i.test(a.action)) return 'Started a shift';
+  if (/^shift completed$/i.test(a.action)) return 'Ended a shift with a handover';
   return a.action;
 };
 
@@ -43,9 +46,13 @@ export function MyActivity() {
   const { data, error, busy, load } = useData<AuditEntry[]>(
     auditPath({ from: day, to: day }).replace('/audit', '/audit/mine'),
   );
+  const shifts = useData<Shift[]>('/shifts');
 
   useEffect(() => {
-    const refresh = () => load();
+    const refresh = () => {
+      load();
+      shifts.load();
+    };
     window.addEventListener('atlas-workflow-updated', refresh);
     return () => window.removeEventListener('atlas-workflow-updated', refresh);
   }, [day]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -77,8 +84,8 @@ export function MyActivity() {
       value: totals.inspections,
       sub: totals.failed ? `${totals.failed} with faults` : 'all passed',
     },
-    { key: 'faults', label: 'Faults reported', value: totals.faults, sub: 'sent to Network Engineers' },
-    { key: 'handovers', label: 'Shifts handed over', value: totals.handovers, sub: 'with handover notes' },
+    { key: 'faults', label: 'Faults reported', value: totals.faults, sub: 'sent to the administrator' },
+    { key: 'handovers', label: 'Shifts completed', value: totals.handovers, sub: 'with a handover' },
   ];
 
   return (
@@ -104,6 +111,8 @@ export function MyActivity() {
           </Button>
         </div>
       </PageTitle>
+
+      <MyShiftCard shifts={shifts.data} onChanged={shifts.load} />
 
       <ErrorBox error={error} retry={load} />
 
@@ -170,7 +179,7 @@ export function MyActivity() {
               <>
                 Nothing logged yet today.{' '}
                 <Link to="/shifts" className="text-sky-500 hover:underline">
-                  Go to your Shift Schedule
+                  Go to My Shifts
                 </Link>
               </>
             ) : (

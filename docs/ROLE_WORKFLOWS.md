@@ -1,148 +1,175 @@
-# Role Workflows: Shifts → Inspections → Tickets
+# Workflow: Shift Schedule → Equipment Checklist → Incident Tickets
 
-This is how Atlas NetCare's three operational modules work together, and what each role does in them. The API enforces every rule here; the screens only show the actions a role is allowed to take.
+**Admin plans → Assistant inspects and reports → Admin assigns → Engineer fixes → Admin verifies.**
 
-| Role | In one line |
-| --- | --- |
-| **Administrator** | Plans the roster, watches progress, and assigns or reassigns tickets. Does no hands-on work. |
-| **IT Assistant** | Works their own shifts, inspects workstations while on duty, and **reports** faults. Fixes nothing. |
-| **Network Engineer** | **Fixes every fault**: Tier 1 PC/device and Tier 2 network/AP. Uses the remote network tools. |
+Each role does one part of the job, and the API enforces it: a screen only shows the buttons that belong to the signed-in role at the current step.
+
+| Role | Does | Never does |
+| --- | --- | --- |
+| **Administrator** | Assigns lab shifts to IT Assistants. Assigns each fault to a Network Engineer and sets its priority. Verifies every fix, then closes it or sends it back. Can also log a fault directly (phone call, e-mail, monitoring alert). | Inspects PCs or repairs anything. |
+| **IT Assistant** | Starts their shift, checks every PC in their lab, reports faults, ends the shift with a handover. Can follow what happens to the faults they reported. | Fixes faults or sees other people's work. |
+| **Network Engineer** | Fixes the tickets an administrator assigned to them: Start Work → Mark Resolved. Uses the network tools in Network Monitoring. | Picks up unassigned tickets, creates tickets, or closes them. |
 
 ```
- Admin assigns shift ──► Assistant acknowledges ──► On duty in that lab
-                                                      │
-                                     5-point inspection per workstation
-                                                      │
-                          each failed check opens a ticket
-                                                      │
-              Tier 2 (network check / AP)   or   Tier 1 (power · display · peripherals · software)
-                                                      │
-                    auto-assigned to the Network Engineer with the fewest open tickets
-                    (no active engineer → waits in the admin's Unassigned tab; admin may reassign)
-                                                      │
-                Engineer: Begin Investigation ──► Mark as Resolved (notes ≥ 10 chars)
-
-                      Assistant hands over the shift: "x/y inspected · n faults logged"
+ ADMIN                     ASSISTANT                         ADMIN                 ENGINEER                 ADMIN
+ Assign Shift ──► Start Shift ──► Inspect PC ──fail──► ticket NEW ──► Assign ──► ASSIGNED ──► Start Work ──► IN PROGRESS
+                       │             │ pass                          (engineer +                                  │
+                       │             ▼                                priority)                      Mark Resolved (fix notes)
+                       │          PC is OK                                                                         ▼
+                       └──► End Shift (handover)                     CLOSED ◄── Confirm Fix & Close ◄────────── RESOLVED
+                                                                                 Reopen (reason) ──► back to ASSIGNED
 ```
 
 ---
 
 ## 1. Shift Schedule
 
-### Duty state: the link between shifts and checklists
-The server works out each shift's duty state (`duty_state()` in `backend/core.py`) and returns it with every shift. The Shift Schedule, Dashboard, bell reminders and Equipment Checklists all read that value; none of them works it out separately.
+### Shift states
 
-| Duty state | Meaning | Inspect | Hand over |
-| --- | --- | :---: | :---: |
-| Upcoming | A later day, not acknowledged | — | — |
-| Awaiting Acknowledgement | Today, not acknowledged yet | — | — |
-| Acknowledged | Acknowledged ahead, for a later day | — | — |
-| **On Duty** | Acknowledged, today, not handed over | ✅ | ✅ |
-| Handover Due | Acknowledged on an earlier day, never handed over | — | ✅ |
-| Missed | Ended without acknowledgement; can no longer be acknowledged | — | — |
-| Completed / Cancelled | Closed | — | — |
+The server works out a shift's state (`shift_state()` in `backend/core.py`). The Shift Schedule, the Equipment Checklist, the dashboard and the notification bell all read that same value.
 
-On Equipment Checklists, an assistant sees only labs where they have a shift today, and each lab shows its duty state. With no shift today the page is locked and points to the Shift Schedule. Inspections can start only in an **On Duty** lab, and the API refuses anything else.
+| State | Meaning | What happens next |
+| --- | --- | --- |
+| **Scheduled** | Assigned, not started yet | The assistant presses **Start Shift**, from 30 minutes before the start time until the end time |
+| **On Duty** | Started, not ended yet | The assistant inspects the lab's PCs, then presses **End Shift**. Past the end time it is flagged *overdue* until ended |
+| **Completed** | Ended with a handover | Nothing. The handover summary and note are kept |
+| **Missed** | The end time passed without the shift being started | Nothing. The administrator can assign a new shift |
+| **Cancelled** | Cancelled by an administrator before it started | Nothing. The record is kept |
 
 ### Administrator
-- **Assign.** Pick an active IT Assistant, a lab, a date and a window (Morning 08–12, Afternoon 12–16, Evening 16–20, campus time).
-- **Conflicts are rejected.** The same assistant can't have overlapping shifts, including shifts that cross midnight. A shift must end after it starts and last at most 24 hours. Concurrent requests are serialised per assistant, so two admins can't double-book the same person.
-- **Monitor.** Each shift shows its status (*Upcoming → Pending acknowledgement → On duty → Completed*, or *Missed* if it starts without being acknowledged) and live progress: workstations inspected on that shift out of the lab's total, plus faults logged.
-- **Cancel.** Any shift that isn't completed can be cancelled. Its history is kept.
-- **Not allowed:** acknowledging or completing a shift for someone else.
+- **Assign Shift**: assistant, lab, date, start and end time. Quick presets: Morning 08–12, Afternoon 12–16, Evening 16–20, or *Starting now* (4 hours).
+- The API refuses:
+  - a lab with no PCs registered;
+  - a shift that has already ended;
+  - a shift longer than 12 hours;
+  - an overlap with another shift for the same assistant, including across midnight.
+- **Cancel** a shift that hasn't started. Once the assistant starts it, it can't be cancelled.
+- Tabs: **Today / Upcoming / History / All**. Each row shows live progress ("7/10 PCs · 1 fault"); open a row to see every PC's result and the handover.
 
 ### IT Assistant
-1. **Acknowledge** their own shift. This puts them on duty for that lab.
-2. **Run Lab Inspection** opens Equipment Checklists at the next workstation not yet inspected on this shift.
-3. **Complete Handover** is available from the moment the shift is acknowledged:
-   - The system writes the summary itself: *"x/y workstations inspected · n fault ticket(s) logged."*
-   - If any workstation wasn't inspected, a reason is required (at least 10 characters), for example "Lab booked for an exam".
-   - A shift can't be handed over before it's acknowledged, or by anyone other than its assistant.
+1. **Start Shift**. The shift card at the top of *My Activity*, *My Shifts* and the *Equipment Checklist* always shows the one button that moves it forward. Nothing navigates by itself.
+2. Inspect the PCs (section 2).
+3. **End Shift**. The system writes the summary itself ("8/10 PCs inspected · 1 with a fault reported"). If any PC was not inspected, a reason is required (at least 10 characters), e.g. *"Lab booked for an exam from 11:00"*.
+- Only one shift can be on duty at a time; end the current one before starting the next.
 
 ### Network Engineer
-No part in shifts. The roster covers lab duty only.
+No part in shifts.
 
 ---
 
-## 2. Equipment Checklists
+## 2. Equipment Checklist
 
 ### IT Assistant
-- **What they see:** only labs where they have a **shift today**. With no shift today the page is locked. Workstations in other labs are hidden.
-- **When they can inspect:** only while **on duty**, meaning on an acknowledged, unfinished shift today for that workstation's lab. The API refuses other inspections (`409`). There's no separate "start" step: being On Duty is what turns on the *Inspect* button on that lab's workstation rows. Arriving on duty in a single lab opens the page on that lab, and the duty strip shows live progress ("3/10 inspected").
-- **The inspection.** Five checks, each marked **Pass** or **Fail**:
+- **Only while on duty.** The page shows the PCs of the lab you're on duty in, as a grid. Off duty, the page says why and offers your shift's Start button. The API refuses any other inspection (`409`).
+- **Choose a PC**, then go through five checks, each **Pass** or **Fail**:
 
-  | Check | If it fails |
+  | Check | What to look at |
   | --- | --- |
-  | Power & Boot Sequence | Tier 1 device ticket → Network Engineer |
-  | Monitor & Display | Tier 1 device ticket → Network Engineer |
-  | Keyboard & Mouse | Tier 1 device ticket → Network Engineer |
-  | Campus Network & Connectivity | **Tier 2** network ticket → Network Engineer |
-  | Required Applications | Tier 1 device ticket → Network Engineer |
+  | Power & boot | Turns on and reaches the login screen |
+  | Monitor & display | Clear picture, no flicker or dead pixels |
+  | Keyboard & mouse | Every key, button and the scroll wheel respond |
+  | Network connection | Gets an IP address and opens a campus web page |
+  | Required software | The lab applications open and run |
 
-  While filling in the form, the assistant sees where each failed check will go. If anything fails, a fault description is required (at least 10 characters), and it becomes the ticket's description.
-- **What saving does.** The server records the inspection against the current shift and opens one ticket per failed check. If an open ticket already exists for the same workstation and fault, the new report is added to it instead of creating a duplicate. The confirmation lists the real ticket numbers and the engineer each one went to. The assistant can follow a fault's status from the workstation row (read-only); they have no ticket queue.
-- **Safe retries.** Each submission has a unique key. If the connection drops, the form stays locked; pressing Save again sends the identical record, and the server confirms it rather than duplicating it.
+- **All pass**: *Save: All OK*. The tile turns green.
+- **Any fail**: describe what you saw (at least 10 characters), then *Send Fault Report*. This creates **one ticket for the PC**, listing every failed check, in the administrator's **New** queue. The tile turns red with the ticket number.
+- **Next PC** jumps straight to the next PC that hasn't been checked yet.
+- A PC that already has an open ticket shows it on its tile (e.g. *INC-1001 · Assigned*). A new fault on it is added to that ticket, never duplicated.
+- **My fault reports** (bottom of the page): every fault you reported, with its status, its engineer and the next step.
+- **Safe retries:** each inspection carries a unique key. If the connection drops, pressing the button again sends the identical record, and the server confirms it instead of saving it twice.
 
 ### Administrator
-A read-only audit view of every lab's workstations: last inspection, who did it, result, and linked ticket.
+A read-only record of every inspection: time, PC, lab, assistant, result, failed checks and ticket link. Filters: today, last 7 days or all time; lab; result; search.
 
 ### Network Engineer
-No access. The page redirects to their tickets.
+No access. The page redirects to *My Tickets*.
 
 ---
 
 ## 3. Incident Tickets
 
-### Automatic routing (at creation)
-| Fault | Tier | Assigned to |
+### Statuses: each one says whose turn it is
+
+| Status | Whose turn | The button that moves it on |
 | --- | --- | --- |
-| Network check failed, any access-point fault, or a Network/Connectivity report | **Tier 2** (high priority by default) | The active Network Engineer with the **fewest unresolved tickets** |
-| Power, display, peripherals, software, other | **Tier 1** | The active Network Engineer with the **fewest unresolved tickets** |
+| **New** | Administrator | **Assign** to an engineer, with a priority. Or *Close without repair* with a reason (duplicate, not a real fault) |
+| **Assigned** | Engineer | **Start Work** |
+| **In Progress** | Engineer | **Mark Resolved**, describing the fix (at least 10 characters). *Add Note* saves progress without resolving |
+| **Resolved** | Administrator | **Confirm Fix & Close**, or **Reopen** with what is still wrong, which sends it back to the same engineer |
+| **Closed** | Nobody | Read-only |
 
-The tier classifies the fault and sets its default priority; it doesn't change who fixes it. With no active engineer the ticket waits, unassigned, for the administrator.
+Every step is written to the ticket's **History** with who did it and when, e.g. *Fault reported → Assigned to Daniel Reyes → Priority set to High → Work started → Resolved → Passed inspection → Closed: fix verified*.
 
-Every routing decision is recorded in the ticket's activity timeline, with the reason.
+### Priority and due time
+The administrator sets the priority when assigning. The fix is due a fixed time after the **fault was reported**:
 
-### Status flow
-`Open → In Progress (Begin Investigation) → Resolved (resolution notes ≥ 10 characters)`. A resolved ticket is read-only; if the fault returns, it's reported as a new incident.
+| Priority | Due within | Suggested for |
+| --- | --- | --- |
+| High | 4 hours | Network faults |
+| Medium | 24 hours | Everything else |
+| Low | 72 hours | Cosmetic faults |
 
-### Who can do what
+Lists show *Due in 3h*, *Overdue 20m*, or, once fixed, *Fixed in 2h 5m* (marked *late* if it missed its due time). The dashboard and bell count overdue tickets.
+
+### Rules the API enforces
+- **One open ticket per device.** A second report on the same PC (or access point) is added to its open ticket, and the report count goes up.
+- **The fix must hold.** If an assistant finds the fault again on a *Resolved* ticket, it goes back to *Assigned* for the same engineer automatically. If the PC passes an inspection instead, the history records *Passed inspection*: evidence the administrator sees when verifying.
+- **Engineers work only on their own tickets.** Starting or resolving anything not assigned to them returns `403`. Engineers can't see unassigned tickets at all.
+- **Reassigning** a ticket (even one in progress) hands it to the new engineer as *Assigned*; the previous engineer can no longer act on it.
+- **Removing an engineer** from the team returns their unfinished tickets to the *New* queue.
+- **Monitoring alerts report themselves.** A simulated access-point fault opens a *New* ticket (reported by *Network Monitoring*) for the administrator to assign. Restoring normal operation closes it.
+- Two people acting on the same ticket at once: the second gets *"Someone else just changed this ticket"* instead of overwriting it.
+
+### Who sees what
 
 | | Administrator | Network Engineer | IT Assistant |
 | --- | --- | --- | --- |
-| Tickets they see | All (Tickets page) | Assigned to them (Tickets page) | Only faults they reported, read-only, on Equipment Checklists |
-| Report a fault | ✅ Report Issue | ✅ Report Issue | ✅ by failing a check during an inspection |
-| Begin Investigation / Mark as Resolved | — | ✅ both tiers, assigned to them or unassigned | — |
-| Assign / reassign | ✅ to Network Engineers | — | — |
+| Tickets | All (Incident Tickets) | Assigned to them (My Tickets) | The ones they reported, read-only (Equipment Checklist) |
+| Create | ✅ New Ticket, or from Network Monitoring | — | ✅ by failing a check |
+| Assign, reassign, set priority | ✅ | — | — |
+| Start Work, Mark Resolved | — | ✅ their own | — |
+| Close, Reopen | ✅ | — | — |
+| Add a note | ✅ | ✅ their own | — |
 
-The administrator's ticket list has an **Unassigned** tab: anything waiting there needs an owner.
-
-### Network tools (Monitoring)
-- **Engineers:** diagnostics plus remediation (PoE reboot, 5 GHz rebalance, agent restart). A remediation doesn't resolve the linked ticket; the engineer closes it with resolution notes.
-- **Administrators:** telemetry and diagnostics only, plus the demo fault simulator.
+### Network Monitoring
+- **Engineers:** diagnostics and remediation (PoE reboot, 5 GHz rebalance, agent restart). A remediation doesn't resolve the ticket; the engineer still marks it resolved with notes, and the administrator verifies it.
+- **Administrators:** telemetry, diagnostics, the fault simulator, and *Log a ticket for this access point*.
 
 ---
 
-## 4. What was removed, and why
+## 4. Dashboard, bell and reports
 
-| Removed | Why |
+- **Dashboard**: what needs you now. For the administrator: *New fault reports*, *Fixes to verify*, *Being fixed*, *Assistants on duty*. For the engineer: *To start*, *In progress*, *Waiting for verification*. Below the cards, the **ticket workflow** strip shows how many tickets sit at each step; click a step to open that list.
+- **Bell**: assistants are told when a shift is ready to start, or still running past its end. Administrators see reports to assign, fixes to verify and overdue tickets; engineers see tickets waiting for them to start.
+- **Operational Reports**: every number is counted from stored records for the chosen period: tickets by step, share fixed on time, average time to assign and to fix, inspections, shifts completed and missed, per lab and per engineer. A step nothing has reached yet shows "—", never an invented number. Exports to CSV and PDF.
+
+---
+
+## 5. What changed in this redesign, and why
+
+| Before | Now | Why |
+| --- | --- | --- |
+| 8 shift states (Upcoming, Awaiting Acknowledgement, Acknowledged, On Duty, Handover Due, Missed…) | 5 states, with **Start Shift / End Shift** | Easier to explain, and closer to how staff clock in and out |
+| Acknowledging a shift jumped to the checklist and opened a form that couldn't be closed | Nothing navigates by itself; every dialog closes | The user stays in control |
+| Tickets were auto-assigned to the engineer with the fewest tickets | The **administrator assigns** each one and sets its priority | Matches a real helpdesk: one person dispatches the work |
+| Engineers could take unassigned tickets and create their own | Engineers fix only what is assigned to them | A clear separation of duties |
+| Open → In Progress → Resolved, and resolving was final | New → Assigned → In Progress → Resolved → **Closed**, with Reopen | The administrator **verifies** every fix: a closed quality loop |
+| One ticket per failed check (2 failures on one PC = 2 tickets) | **One ticket per PC**, listing its failed checks | One job per broken machine |
+| Tier 1 / Tier 2 labels | Removed; the problem and the priority say what matters | Both tiers went to the same engineers anyway |
+| Invented SLA countdown and hard-coded report numbers | Real due times (priority-based) and reports counted from the database | Everything on screen can be explained and checked |
+| Tickets and checklists also kept in the browser, plus fake simulation tickets (INC-1038…) | Only server records | What one user sees is what everyone sees |
+| A `reminders` collection | Removed | It was written but never read; the bell reads the shifts directly |
+
+## 6. Where the rules live
+
+| Rule | Code |
 | --- | --- |
-| **Batch Pass Lab** (button and API) | Marked up to 4 workstations "passed" without anyone inspecting them. That undermines the audit trail. |
-| Inspection form's single *Pass / Fault + tier* toggle | Every failure was recorded as a keyboard/mouse or network fault, so a dead power supply became a "peripherals" ticket. The 5 real checks replace it. |
-| *Link Incident Ticket* dropdown and random `INC-xxxx` numbers | The server ignored the choice, and the browser invented ticket numbers. Matching open tickets are now merged on the server. |
-| *Inspected By* field | Always the signed-in user, so it added nothing. |
-| Browser-only success for acknowledge / cancel / handover / ticket status / remediation | The screen showed "On duty", "Completed" or "Resolved" even when the server refused. Errors are now shown instead. |
-| Hard-coded assignees ("Daniel Reyes", "Jamie Santos") | Tickets showed people who weren't responsible for them. Real routing replaces them. |
-| Admin *Begin Investigation / Mark as Resolved* and remediation buttons; admin shift acknowledge | Administrators oversee and assign; hands-on work belongs to engineers. |
-| Assistant *My Tickets* queue and Tier 1 ticket ownership | Assistants find and report faults; every fault, PC or AP, is fixed by a Network Engineer. |
-| "Requires 4 workstations" shift target | The target is now every workstation in the lab, counted for that shift only. |
-| README's "2D lab floor readiness map" | It didn't exist in the app. |
+| Shift states, start window, ticket statuses, due times, permissions per role | `backend/core.py` → `shift_state`, `can_start`, `TICKET_STATUSES`, `SLA_HOURS`, `PERMS` |
+| Assign / start / end / cancel a shift, the per-shift PC board, the demo roster | `backend/roster.py` |
+| Inspections, one ticket per device, assign / start / resolve / close / reopen | `backend/tickets.py` |
+| Simulated access-point faults reporting themselves | `backend/monitoring.py` → `sync_simulation_tickets` |
+| Dashboard counts and operational report | `backend/reporting.py` → `overview`, `reports` |
+| Tests for every rule above | `tests/test_api.py` (plus `tests/test_api_ops.py` for the migration of older demo databases) |
+| The words, steps and colours the screens use | `frontend/src/lib/flow.ts` |
 
-## 5. Rules the API enforces
-
-| Rule | Where |
-| --- | --- |
-| Permissions per role (`ack`, `checklist`, `tickets`, `assign`, `remediate`, …) | `backend/core.py` → `PERMS` |
-| Shift ownership, handover rule, per-shift progress | `backend/roster.py` → `own_shift`, `complete_shift`, `shift_progress` |
-| On-duty inspections, engineer routing, queue visibility, engineer-only work and assignment | `backend/tickets.py` → `on_duty_shift`, `route_assignee`, `ticket_scope`, `ticket_role`, `progress`, `assign_ticket` |
-| Tests for each rule | `tests/test_api.py` |
+**Demo mode** keeps the seeded shifts lined up with the clock: Jamie (Computing Lab A) and Mika (Computing Lab B) always have a shift covering the current hour, so the demo works at any time of day. A shift someone has started stays where it is until the next day. See [DEMO_SCRIPT.md](DEMO_SCRIPT.md) for a step-by-step walkthrough.

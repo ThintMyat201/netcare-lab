@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from core import db, now, stamp, uid, authorize, audit, Document, DEMO
+from core import db, now, stamp, uid, authorize, audit, due_at, Document, DEMO, OPEN_STATUSES
 from auth import current
 
 router = APIRouter(prefix='/api')
@@ -431,30 +431,37 @@ async def sync_alerts():
             pass
 
 
+MONITOR = {'id': 'monitoring', 'name': 'Network Monitoring'}
+
+
+def _event(actor, action, notes=''):
+    return {'actor': actor['name'], 'actor_id': actor['id'], 'action': action, 'notes': notes, 'timestamp': stamp()}
+
+
 async def sync_simulation_tickets(assets, scenario: str, user: dict):
+    """A simulated AP fault reports itself: a New ticket lands in the administrator's queue to assign, exactly like
+    a fault an assistant finds. Restoring normal operation closes the simulated tickets again."""
     asset_ids = [a['id'] for a in assets]
     if scenario == 'normal':
         await db.tickets.update_many(
-            {'asset_id': {'$in': asset_ids}, 'synthetic': True, 'status': {'$ne': 'resolved'}},
+            {'asset_id': {'$in': asset_ids}, 'synthetic': True, 'status': {'$in': list(OPEN_STATUSES)}},
             {
                 '$set': {
-                    'status': 'resolved',
-                    'resolved_at': stamp(),
+                    'status': 'closed',
+                    'closed_at': stamp(),
                     'updated_at': stamp(),
-                    'resolution_notes': 'Automatically resolved upon restoring normal network operations.',
+                    'resolution_notes': 'Monitoring shows the access point back to normal operation.',
                 },
                 '$unset': {'active_key': ''},
                 '$push': {
-                    'events': {
-                        'actor': user['name'],
-                        'action': 'Resolved (Normal operations restored)',
-                        'timestamp': stamp(),
-                    }
+                    'events': _event(
+                        MONITOR, 'Closed: device recovered', f'Normal operation restored by {user["name"]}.'
+                    )
                 },
             },
         )
         return
-    # Fault scenarios open or update one synthetic ticket per lab for bulk runs, or for the exact AP when single.
+    # Fault scenarios open (or update) one ticket per lab for bulk runs, or for the exact AP when single.
     if len(assets) == 1:
         targets = assets
     else:
@@ -492,66 +499,58 @@ async def sync_simulation_tickets(assets, scenario: str, user: dict):
         ),
     }[scenario]
     priority, title, description = meta
+    label = SCENARIO_LABELS.get(scenario, scenario)
     for asset in targets:
-        key = f'{asset["id"]}:network'
-        existing = await db.tickets.find_one({'active_key': key}, {'_id': 0})
+        # One open ticket per device (core.py): a second alert on the same AP is added to the ticket it already has.
+        existing = await db.tickets.find_one({'active_key': asset['id']}, {'_id': 0})
         if existing:
             await db.tickets.update_one(
                 {'id': existing['id']},
                 {
-                    '$set': {
-                        'title': title,
-                        'description': description,
-                        'priority': priority,
-                        'updated_at': stamp(),
-                        'synthetic': True,
-                        'scenario': scenario,
-                    },
-                    '$addToSet': {'reporter_ids': user['id']},
-                    '$push': {
-                        'events': {
-                            'actor': user['name'],
-                            'action': f'Simulation triggered ({SCENARIO_LABELS.get(scenario, scenario)})',
-                            'timestamp': stamp(),
-                        }
-                    },
+                    '$set': {'updated_at': stamp(), 'scenario': scenario},
+                    '$push': {'events': _event(MONITOR, 'Alert raised again', f'{label}: {title}')},
                 },
             )
-        else:
-            counter = await db.counters.find_one_and_update(
-                {'key': 'ticket'}, {'$inc': {'value': 1}}, upsert=True, return_document=ReturnDocument.AFTER
-            )
-            row = {
-                'id': uid(),
-                'number': f'INC-{counter["value"]}',
-                'asset_id': asset['id'],
-                'asset_tag': asset['tag'],
-                'lab_name': asset['lab_name'],
-                'category': 'network',
-                'title': title,
-                'description': description,
-                'status': 'open',
-                'priority': priority,
-                'active_key': key,
-                'reporter_ids': list({user['id'], 'assistant'}),
-                'created_by': user['id'],
-                'created_at': stamp(),
-                'updated_at': stamp(),
-                'resolution_notes': '',
-                'synthetic': True,
-                'scenario': scenario,
-                'events': [
-                    {
-                        'actor': user['name'],
-                        'action': f'Ticket opened ({SCENARIO_LABELS.get(scenario, scenario)})',
-                        'timestamp': stamp(),
-                    }
-                ],
-            }
-            try:
-                await db.tickets.insert_one(row.copy())
-            except DuplicateKeyError:
-                pass
+            continue
+        counter = await db.counters.find_one_and_update(
+            {'key': 'ticket'}, {'$inc': {'value': 1}}, upsert=True, return_document=ReturnDocument.AFTER
+        )
+        at = stamp()
+        row = {
+            'id': uid(),
+            'number': f'INC-{counter["value"]}',
+            'asset_id': asset['id'],
+            'asset_tag': asset['tag'],
+            'asset_kind': 'AP',
+            'lab_id': asset.get('lab_id'),
+            'lab_name': asset['lab_name'],
+            'category': 'network',
+            'failed_checks': [],
+            'title': title,
+            'description': description,
+            'status': 'new',
+            'priority': priority,
+            'due_at': due_at(at, priority),
+            'assigned_to': None,
+            'assigned_name': None,
+            'resolution_notes': '',
+            'active_key': asset['id'],
+            'reporter_ids': [user['id']],
+            'report_count': 1,
+            'created_by': MONITOR['id'],
+            'created_by_name': MONITOR['name'],
+            'created_at': at,
+            'updated_at': at,
+            'synthetic': True,
+            'scenario': scenario,
+            'events': [
+                _event(MONITOR, 'Fault reported', f'{label} detected on {asset["tag"]} ({user["name"]} simulation).')
+            ],
+        }
+        try:
+            await db.tickets.insert_one(row.copy())
+        except DuplicateKeyError:
+            pass
 
 
 @router.get('/monitoring')

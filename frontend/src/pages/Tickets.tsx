@@ -1,153 +1,144 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Plus, Search, ArrowUpRight, Send } from 'lucide-react';
+import { ArrowUpRight, CheckCheck, Plus, Search, Send } from 'lucide-react';
 import { useAuth } from '../context';
 import { api, errorText } from '../lib/api';
-import { mergeTickets, saveLocalTicket, enrichTicket, formatLocationWithCode } from '../lib/workflow';
+import {
+  announceWorkflowChange,
+  CATEGORY_LABEL,
+  CHECK_LABEL,
+  dueInfo,
+  DUE_TONE_CLASS,
+  NEXT_STEP,
+  NOTE_MIN,
+  PRIORITY_LABEL,
+  SLA_HOURS,
+} from '../lib/flow';
 import { TicketDetail } from '../components/TicketDetail';
 import {
-  PageTitle,
   Button,
-  Modal,
+  Empty,
+  ErrorBox,
   Field,
+  Loading,
+  Modal,
+  PageTitle,
   Select,
   Status,
-  ErrorBox,
-  Loading,
-  Empty,
   useData,
 } from '../components/shared';
-import { Asset, Ticket } from '../lib/types';
+import { Asset, Priority, Ticket, TicketStatus, User } from '../lib/types';
 
-function getSlaBadge(ticket: any): { label: string; tone: 'green' | 'amber' | 'slate' } {
-  if (ticket.status === 'resolved') {
-    return { label: 'SLA Met · Resolved', tone: 'green' };
-  }
-  const targetMins = ticket.priority === 'high' ? 120 : ticket.priority === 'medium' ? 240 : 480;
-  const idSeed = String(ticket.id || '1').replace(/\D/g, '');
-  const elapsed = ((Number(idSeed || 3) * 19) % Math.max(30, targetMins - 25)) + 18;
-  const remaining = Math.max(14, targetMins - elapsed);
-  const hrs = Math.floor(remaining / 60);
-  const mins = remaining % 60;
-  const timeStr = hrs > 0 ? `${hrs}h ${mins}m left` : `${mins}m left`;
-  return {
-    label: `SLA: ${timeStr}`,
-    tone: remaining <= 45 ? 'amber' : 'green',
-  };
-}
+type Tab = { key: string; label: string; hint?: string; match: (t: Ticket) => boolean };
+
+const has =
+  (...statuses: TicketStatus[]) =>
+  (t: Ticket) =>
+    statuses.includes(t.status);
+
+/** Administrators: one tab per step, the two that need them first. */
+const ADMIN_TABS: Tab[] = [
+  { key: 'open', label: 'All open', match: t => t.status !== 'closed' },
+  { key: 'new', label: 'New', hint: 'assign', match: has('new') },
+  { key: 'assigned', label: 'Assigned', match: has('assigned') },
+  { key: 'in_progress', label: 'In Progress', match: has('in_progress') },
+  { key: 'resolved', label: 'Resolved', hint: 'verify', match: has('resolved') },
+  { key: 'closed', label: 'Closed', match: has('closed') },
+];
+
+/** Engineers: their own work. */
+const ENGINEER_TABS: Tab[] = [
+  { key: 'todo', label: 'To do', match: has('assigned', 'in_progress') },
+  { key: 'resolved', label: 'Waiting for verification', match: has('resolved') },
+  { key: 'closed', label: 'Closed', match: has('closed') },
+  { key: 'all', label: 'All', match: () => true },
+];
+
+const PRIORITY_DOT: Record<string, string> = { high: 'bg-rose-500', medium: 'bg-amber-500', low: 'bg-sky-500' };
 
 export default function Tickets() {
   const { user } = useAuth();
-  const [params] = useSearchParams();
+  const isAdmin = user.role === 'admin';
+  const [params, setParams] = useSearchParams();
   const list = useData<Ticket[]>('/tickets');
-  const assets = useData<Asset[]>('/assets');
-  const [filter, setFilter] = useState('all');
-  const [search, setSearch] = useState('');
-  const [open, setOpen] = useState(false);
-  const [selected, setSelected] = useState<any>(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [created, setCreated] = useState('');
-  const [version, setVersion] = useState(0);
-  const [form, setForm] = useState({
-    asset_id: '',
-    category: 'network',
-    title: '',
-    description: '',
-    priority: 'medium',
+  const tabs = isAdmin ? ADMIN_TABS : ENGINEER_TABS;
+  const [tab, setTab] = useState(() => {
+    const asked = params.get('tab');
+    return tabs.some(t => t.key === asked) ? (asked as string) : tabs[0].key;
   });
+  const [search, setSearch] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(params.get('ticket'));
+  const [creating, setCreating] = useState(false);
+  const [notice, setNotice] = useState('');
 
   useEffect(() => {
-    const onUpdate = () => setVersion(v => v + 1);
-    window.addEventListener('atlas-workflow-updated', onUpdate);
-    return () => window.removeEventListener('atlas-workflow-updated', onUpdate);
-  }, []);
+    const refresh = () => list.load();
+    window.addEventListener('atlas-workflow-updated', refresh);
+    return () => window.removeEventListener('atlas-workflow-updated', refresh);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const allTickets = useMemo(
-    () => mergeTickets(list.data),
-    [list.data, version], // eslint-disable-line react-hooks/exhaustive-deps
-  );
-
-  // Administrators see every ticket; Network Engineers work their own queue (both tiers). The API applies the same scope.
-  const isEngineer = user.role === 'engineer';
-  const visibleTickets = useMemo(
-    () => (user.role === 'admin' ? allTickets : allTickets.filter(t => t.assigned_to === user.id)),
-    [allTickets, user.id, user.role],
-  );
-
+  // Links such as /tickets?ticket=<id> or ?tab=resolved (dashboard, bell, checklist) open the right view.
   useEffect(() => {
-    if (visibleTickets.length && params.get('ticket')) {
-      setSelected(visibleTickets.find(t => t.id === params.get('ticket') || t.number === params.get('ticket')) || null);
+    const asked = params.get('ticket');
+    if (asked) setSelectedId(asked);
+    const askedTab = params.get('tab');
+    if (askedTab && tabs.some(t => t.key === askedTab)) setTab(askedTab);
+  }, [params]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const tickets = useMemo(() => list.data || [], [list.data]);
+  const selected = tickets.find(t => t.id === selectedId || t.number === selectedId) || null;
+  const current = tabs.find(t => t.key === tab) || tabs[0];
+  const query = search.trim().toLowerCase();
+  const rows = tickets.filter(
+    t =>
+      current.match(t) &&
+      `${t.number} ${t.title} ${t.asset_tag} ${t.lab_name} ${t.assigned_name || ''}`.toLowerCase().includes(query),
+  );
+
+  // How many tickets each engineer still has to do, shown when the administrator picks one.
+  const workload = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const t of tickets) {
+      if (t.assigned_to && (t.status === 'assigned' || t.status === 'in_progress')) {
+        counts[t.assigned_to] = (counts[t.assigned_to] || 0) + 1;
+      }
     }
-  }, [visibleTickets, params]);
+    return counts;
+  }, [tickets]);
 
-  const report = async (e: any) => {
-    e.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      const r = await api.post('/incidents', form);
-      const enriched = enrichTicket(r.data);
-      saveLocalTicket(enriched);
-      setCreated(
-        `Issue reported as ${enriched.number} (${enriched.tier}) · ` +
-          (enriched.assigned_to
-            ? `assigned to ${enriched.assigned_to === user.id ? 'you' : enriched.assigned_name}.`
-            : 'waiting for an administrator to assign it.'),
-      );
-      setOpen(false);
-      setSelected(enriched);
-      setForm({ asset_id: '', category: 'network', title: '', description: '', priority: 'medium' });
-      list.load();
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
+  const closeDetail = () => {
+    setSelectedId(null);
+    if (params.has('ticket')) {
+      const next = new URLSearchParams(params);
+      next.delete('ticket');
+      setParams(next, { replace: true });
     }
   };
 
-  const isAdmin = user.role === 'admin';
-  const needsAssignment = (t: Ticket) => t.status !== 'resolved' && !t.assigned_to;
-  const matchesFilter = (t: Ticket, key: string) =>
-    key === 'all' || (key === 'unassigned' ? needsAssignment(t) : t.status === key);
-  const filterTabs: [string, string][] = [
-    ['all', 'All Tickets'],
-    ...(isAdmin ? ([['unassigned', 'Unassigned']] as [string, string][]) : []),
-    ['open', 'Open'],
-    ['in_progress', 'In Progress'],
-    ['resolved', 'Resolved'],
-  ];
-
-  const rows = visibleTickets.filter(
-    t =>
-      matchesFilter(t, filter) &&
-      (t.number + ' ' + t.title + ' ' + t.asset_tag + ' ' + (t.tier || ''))
-        .toLowerCase()
-        .includes(search.toLowerCase()),
-  );
-
   return (
     <>
-      <PageTitle title={isEngineer ? 'My Assigned Tickets' : 'Incident Tickets'}>
-        <Button
-          variant="primary"
-          id="report-incident"
-          onClick={() => {
-            setError('');
-            setOpen(true);
-          }}
-        >
-          <Plus size={16} />
-          Report Issue
-        </Button>
+      <PageTitle
+        title={isAdmin ? 'Incident Tickets' : 'My Tickets'}
+        subtitle={
+          isAdmin
+            ? 'Assign new fault reports to an engineer, then verify each fix before closing it.'
+            : 'Tickets the administrator assigned to you. Start work, fix the fault, then mark it resolved.'
+        }
+      >
+        {isAdmin && (
+          <Button variant="primary" id="new-ticket" onClick={() => setCreating(true)}>
+            <Plus size={16} />
+            New Ticket
+          </Button>
+        )}
       </PageTitle>
 
       <ErrorBox error={list.error} retry={list.load} />
-
-      {created && (
-        <div className="success-box" data-testid="incident-success">
-          <span>{created}</span>
-          <button className="text-button" data-testid="dismiss-incident-success" onClick={() => setCreated('')}>
+      {notice && (
+        <div className="success-box" data-testid="ticket-notice">
+          <CheckCheck size={17} />
+          <span>{notice}</span>
+          <button className="text-button" data-testid="dismiss-ticket-notice" onClick={() => setNotice('')}>
             Dismiss
           </button>
         </div>
@@ -155,24 +146,32 @@ export default function Tickets() {
 
       <div className="listing-toolbar">
         <div className="filter-tabs flex flex-wrap items-center gap-2">
-          {filterTabs.map(([key, label]) => (
-            <button
-              key={key}
-              data-testid={`ticket-filter-${key}`}
-              className={`border-0 ${filter === key ? 'active' : ''}`}
-              onClick={() => setFilter(key)}
-            >
-              {label}
-              <span>{visibleTickets.filter(t => matchesFilter(t, key)).length}</span>
-            </button>
-          ))}
+          {tabs.map(t => {
+            const count = tickets.filter(t.match).length;
+            return (
+              <button
+                key={t.key}
+                data-testid={`ticket-tab-${t.key}`}
+                className={`border-0 ${tab === t.key ? 'active' : ''}`}
+                onClick={() => setTab(t.key)}
+                title={t.hint ? `Needs you: ${t.hint}` : undefined}
+              >
+                {t.label}
+                {t.hint && count > 0 && (
+                  <em className="ml-1 rounded bg-amber-500/15 px-1 text-[10px] font-bold not-italic uppercase text-amber-600 dark:text-amber-400">
+                    {t.hint}
+                  </em>
+                )}
+                <span>{count}</span>
+              </button>
+            );
+          })}
         </div>
-
         <div className="search-field">
           <Search size={16} />
           <input
             data-testid="ticket-search"
-            placeholder="Search tickets by title, ID, tier, or equipment…"
+            placeholder="Search number, device, lab or engineer…"
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
@@ -181,109 +180,72 @@ export default function Tickets() {
 
       {list.busy && !list.data ? (
         <Loading />
-      ) : rows?.length ? (
-        <div className="tickets-table-card-wrapper w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm text-slate-900 dark:text-slate-100">
-          <div className="w-full overflow-x-auto -webkit-overflow-scrolling-touch">
-            <table className="w-full min-w-[650px] text-left text-sm border-collapse clean-tickets-table">
+      ) : rows.length ? (
+        <div className="w-full overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
+          <div className="w-full overflow-x-auto">
+            <table className="w-full min-w-[760px] border-collapse text-left text-sm">
               <thead>
-                <tr className="border-b border-slate-100 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-900/50 text-xs font-semibold tracking-wider text-slate-500 uppercase">
-                  <th className="px-4 py-3.5 min-w-[200px] max-w-[260px]">TICKET</th>
-                  <th className="px-4 py-3.5 whitespace-nowrap">DEVICE</th>
-                  <th className="px-4 py-3.5 whitespace-nowrap">ASSIGNEE</th>
-                  <th className="px-4 py-3.5 whitespace-nowrap">PRIORITY</th>
-                  <th className="px-4 py-3.5 whitespace-nowrap">STATUS</th>
-                  <th className="px-4 py-3.5 text-right whitespace-nowrap">ACTION</th>
+                <tr className="border-b border-slate-100 bg-slate-50/50 text-xs font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800/60 dark:bg-slate-900/50">
+                  <th className="px-4 py-3">Ticket</th>
+                  <th className="px-4 py-3">Device</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3">Priority</th>
+                  <th className="px-4 py-3">Due</th>
+                  <th className="px-4 py-3">{isAdmin ? 'Engineer' : 'Reported by'}</th>
+                  <th className="px-4 py-3 text-right">Open</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                 {rows.map(t => {
-                  const sla = getSlaBadge(t);
-                  const cleanAssignee = t.assigned_to
-                    ? (t.assigned_name || '').replace(/\s*\([^)]*\)/g, '').trim()
-                    : '';
-                  const priorityLabel =
-                    t.priority === 'high'
-                      ? 'High'
-                      : t.priority === 'medium'
-                        ? 'Medium'
-                        : t.priority === 'low'
-                          ? 'Low'
-                          : t.priority;
-                  const priorityDotColor =
-                    t.priority === 'high' ? 'bg-rose-500' : t.priority === 'medium' ? 'bg-amber-500' : 'bg-sky-500';
-
+                  const due = dueInfo(t);
                   return (
                     <tr
                       key={t.id}
                       data-testid={`ticket-row-${t.id}`}
-                      className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors"
+                      onClick={() => setSelectedId(t.id)}
+                      className="cursor-pointer transition-colors hover:bg-slate-50/50 dark:hover:bg-slate-800/30"
                     >
-                      <td className="px-4 py-3.5 min-w-[200px] max-w-[260px]">
-                        <button
-                          type="button"
-                          className="text-left w-full group cursor-pointer block bg-transparent border-0 p-0 m-0 shadow-none outline-none focus:outline-none"
-                          data-testid={`open-ticket-${t.id}`}
-                          onClick={() => {
-                            setSelected(t);
-                            setError('');
-                          }}
-                        >
-                          <span className="font-mono font-bold text-sky-600 dark:text-sky-400 group-hover:underline block text-xs tracking-wide">
-                            {t.number}
-                          </span>
-                          <span
-                            className="font-normal text-slate-500 dark:text-slate-400 group-hover:text-sky-500 dark:group-hover:text-sky-300 block truncate text-xs mt-0.5"
-                            title={t.title}
-                          >
-                            {t.title}
-                          </span>
-                        </button>
-                      </td>
-                      <td
-                        className="px-4 py-3.5 font-mono font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap text-xs"
-                        title={formatLocationWithCode(t.lab_name || t.lab_id)}
-                      >
-                        {t.asset_tag}
-                      </td>
-                      <td className="px-4 py-3.5 text-slate-600 dark:text-slate-300 whitespace-nowrap text-xs">
-                        {cleanAssignee ||
-                          (needsAssignment(t) ? (
-                            <span className="font-semibold text-amber-600 dark:text-amber-400">Unassigned</span>
-                          ) : (
-                            '—'
-                          ))}
-                      </td>
-                      <td className="px-4 py-3.5 whitespace-nowrap text-xs" title={sla.label}>
+                      <td className="max-w-[260px] px-4 py-3">
+                        <span className="block font-mono text-xs font-bold tracking-wide text-sky-600 dark:text-sky-400">
+                          {t.number}
+                        </span>
                         <span
-                          data-testid={`priority-${t.id}`}
-                          className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300"
+                          className="mt-0.5 block truncate text-xs text-slate-500 dark:text-slate-400"
+                          title={t.title}
                         >
-                          <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${priorityDotColor}`} />
-                          {priorityLabel}
+                          {t.title}
                         </span>
                       </td>
-                      <td className="px-4 py-3.5 whitespace-nowrap text-xs">
-                        <Status value={t.status} id={`ticket-status-${t.id}`} />
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <span className="block font-mono text-xs font-medium text-slate-800 dark:text-slate-200">
+                          {t.asset_tag}
+                        </span>
+                        <span className="block text-[11px] text-slate-500">{t.lab_name}</span>
                       </td>
-                      <td
-                        className="px-4 py-3.5 text-right whitespace-nowrap text-xs"
-                        onClick={e => e.stopPropagation()}
-                      >
-                        <div className="flex items-center justify-end">
-                          <button
-                            type="button"
-                            className="action-btn-uniform inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 outline-none focus:outline-none focus:ring-0 transition-colors"
-                            title={isAdmin ? 'View and assign ticket' : 'View ticket details'}
-                            aria-label={isAdmin ? 'View and assign ticket' : 'View ticket details'}
-                            data-testid={`ticket-detail-${t.id}`}
-                            onClick={() => {
-                              setSelected(t);
-                              setError('');
-                            }}
-                          >
-                            <ArrowUpRight size={15} />
-                          </button>
-                        </div>
+                      <td className="whitespace-nowrap px-4 py-3">
+                        <Status value={t.status} id={`ticket-status-${t.id}`} />
+                        <span className="mt-1 block text-[11px] text-slate-500">{NEXT_STEP[t.status]}</span>
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300">
+                          <span className={`h-1.5 w-1.5 rounded-full ${PRIORITY_DOT[t.priority] || 'bg-slate-400'}`} />
+                          {PRIORITY_LABEL[t.priority] || t.priority}
+                        </span>
+                      </td>
+                      <td className={`whitespace-nowrap px-4 py-3 text-xs ${due ? DUE_TONE_CLASS[due.tone] : ''}`}>
+                        {due?.text || '—'}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
+                        {isAdmin
+                          ? t.assigned_name || (
+                              <span className="font-semibold text-amber-600 dark:text-amber-400">Not assigned</span>
+                            )
+                          : t.created_by_name || '—'}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <span className="action-btn-uniform inline-flex" aria-hidden>
+                          <ArrowUpRight size={15} />
+                        </span>
                       </td>
                     </tr>
                   );
@@ -295,164 +257,238 @@ export default function Tickets() {
       ) : (
         <Empty
           text={
-            user.role !== 'admin' && !visibleTickets.length
-              ? 'No tickets are assigned to you right now.'
-              : 'No tickets match the selected filter.'
+            isAdmin
+              ? tab === 'new'
+                ? 'No new fault reports. Nothing waiting to be assigned.'
+                : tab === 'resolved'
+                  ? 'No fixes waiting for verification.'
+                  : 'No tickets here.'
+              : tab === 'todo'
+                ? 'Nothing assigned to you right now.'
+                : 'No tickets here.'
           }
         />
       )}
 
-      <Modal open={open} onClose={setOpen} title="Report an Issue" id="incident-dialog">
-        <form onSubmit={report} className="flex flex-col gap-4">
-          {/* Row 1: Equipment & Category (2-Column Grid) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Equipment" id="incident-asset">
-              <Select
-                id="incident-asset"
-                value={form.asset_id}
-                required
-                onChange={e => setForm({ ...form, asset_id: e.target.value })}
-                className="w-full rounded-lg px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500"
-              >
-                <option value="">Select equipment...</option>
-                {assets.data
-                  ?.filter(a => !a.archived)
-                  .map(a => (
-                    <option key={a.id} value={a.id}>
-                      {a.tag} ({a.model})
-                    </option>
-                  ))}
-              </Select>
-            </Field>
-
-            <Field label="Fault Category & Tier" id="incident-category">
-              <Select
-                id="incident-category"
-                value={form.category}
-                onChange={e => setForm({ ...form, category: e.target.value })}
-                className="w-full rounded-lg px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500"
-              >
-                <option value="network">Network / Connectivity (Tier 2)</option>
-                <option value="power">Power & Boot (Tier 1)</option>
-                <option value="display">Monitor & Display (Tier 1)</option>
-                <option value="peripherals">Peripherals (Tier 1)</option>
-                <option value="software">Software / OS (Tier 1)</option>
-                <option value="other">Other Equipment Fault (Tier 1)</option>
-              </Select>
-            </Field>
-          </div>
-
-          {/* Row 2: Issue Title (Full Width) */}
-          <Field label="Issue Title" id="incident-title">
-            <input
-              data-testid="incident-title"
-              id="incident-title"
-              required
-              minLength={4}
-              maxLength={150}
-              value={form.title}
-              onChange={e => setForm({ ...form, title: e.target.value })}
-              placeholder="Brief summary of the issue"
-              className="w-full rounded-lg px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-sky-500"
-            />
-          </Field>
-
-          {/* Row 3: Detailed Description (Full Width, rows={3}) */}
-          <Field label="Detailed Description" id="incident-description">
-            <textarea
-              id="incident-description"
-              data-testid="incident-description"
-              required
-              minLength={4}
-              maxLength={3000}
-              rows={3}
-              value={form.description}
-              onChange={e => setForm({ ...form, description: e.target.value })}
-              placeholder="Provide details about symptoms, location, and observations…"
-              className="w-full rounded-lg px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-sky-500 resize-none"
-            />
-          </Field>
-
-          {/* Row 4: Priority Level (Full Width) */}
-          <Field label="Priority Level" id="incident-priority">
-            <Select
-              id="incident-priority"
-              value={form.priority}
-              onChange={e => setForm({ ...form, priority: e.target.value })}
-              className="w-full rounded-lg px-3.5 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-sky-500"
-            >
-              <option value="medium">Medium Priority</option>
-              <option value="high">High Priority</option>
-              <option value="low">Low Priority</option>
-            </Select>
-          </Field>
-
-          <ErrorBox error={error || assets.error} />
-
-          {/* Row 5: Action Footer */}
-          <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
-            <Button type="button" variant="outline" size="sm" onClick={() => setOpen(false)} disabled={busy}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" size="sm" id="submit-incident" disabled={busy}>
-              <Send size={14} className="mr-1 inline" />
-              {busy ? 'Submitting…' : 'Submit Ticket'}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
       <Modal
-        open={!!selected && !open}
-        onClose={() => setSelected(null)}
+        open={!!selected}
+        onClose={closeDetail}
+        id="ticket-detail-dialog"
         title={
           selected ? (
             <div className="flex flex-col pr-6">
-              {/* Top Row: INC-XXXX badge + Status pill side-by-side on the left */}
               <div className="flex items-center gap-2.5">
-                <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold border border-slate-200 dark:border-slate-700">
+                <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 font-mono text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                   {selected.number}
                 </span>
                 <Status value={selected.status} id="detail-ticket-status" />
               </div>
-              {/* Main Heading (mt-2): Issue Title */}
-              <h3
-                data-testid="detail-ticket-title"
-                className="text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug mt-2"
-              >
+              <h3 data-testid="detail-ticket-title" className="mt-2 text-lg font-semibold leading-snug">
                 {selected.title}
               </h3>
-              {/* Subtitle (mt-1): 1-line diagnostic description */}
-              {selected.description && (
-                <p
-                  data-testid="detail-ticket-description"
-                  className="text-xs text-slate-500 dark:text-slate-400 font-normal leading-relaxed mt-1"
-                >
-                  {selected.description}
-                </p>
-              )}
             </div>
           ) : (
-            'Ticket Details'
+            'Ticket'
           )
         }
-        id="ticket-detail-dialog"
       >
         {selected && (
           <TicketDetail
             key={selected.id}
             ticket={selected}
             user={user}
+            workload={workload}
             onUpdated={(ticket, message) => {
-              setSelected(ticket);
-              setCreated(message);
-              setVersion(v => v + 1);
+              list.setData(rows => rows && rows.map(t => (t.id === ticket.id ? ticket : t)));
+              setNotice(message);
               list.load();
             }}
-            onClose={() => setSelected(null)}
+            onClose={closeDetail}
           />
         )}
       </Modal>
+
+      {isAdmin && (
+        <NewTicketModal
+          open={creating}
+          onClose={() => setCreating(false)}
+          onCreated={(ticket, message) => {
+            setCreating(false);
+            setNotice(message);
+            setTab(ticket.status === 'new' ? 'new' : 'assigned');
+            setSelectedId(ticket.id);
+            list.load();
+          }}
+        />
+      )}
     </>
+  );
+}
+
+// ---- Administrator logs a fault directly (phone call, e-mail, monitoring alert) ---------------------------------
+
+type NewProps = { open: boolean; onClose: () => void; onCreated: (t: Ticket, message: string) => void };
+
+function NewTicketModal({ open, onClose, onCreated }: NewProps) {
+  const assets = useData<Asset[]>('/assets');
+  const users = useData<User[]>('/users');
+  const blank = {
+    asset_id: '',
+    category: 'power',
+    title: '',
+    description: '',
+    priority: 'medium' as Priority,
+    assignee_id: '',
+  };
+  const [form, setForm] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const devices = (assets.data || []).filter(a => !a.archived).sort((a, b) => a.tag.localeCompare(b.tag));
+  const engineers = (users.data || []).filter(u => u.role === 'engineer' && u.active);
+
+  useEffect(() => {
+    if (open) {
+      setForm(blank);
+      setError('');
+    }
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (form.description.trim().length < NOTE_MIN) {
+      setError(`Describe the fault (at least ${NOTE_MIN} characters).`);
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const r = await api.post<Ticket>('/tickets', { ...form, assignee_id: form.assignee_id || null });
+      announceWorkflowChange();
+      const t = r.data;
+      onCreated(
+        t,
+        t.created === false
+          ? `${t.asset_tag} already had an open ticket, so your report was added to ${t.number}.`
+          : t.assigned_name
+            ? `${t.number} created and assigned to ${t.assigned_name}.`
+            : `${t.number} created. Assign an engineer when you are ready.`,
+      );
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={() => onClose()} title="New Ticket" id="new-ticket-dialog">
+      <form onSubmit={submit} className="flex flex-col gap-1">
+        <p className="mb-2 text-xs text-slate-500">
+          For faults reported by phone or e-mail, or spotted in Network Monitoring. Faults found during inspections
+          arrive here on their own.
+        </p>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label="Device" id="new-ticket-asset">
+            <Select
+              id="new-ticket-asset"
+              required
+              value={form.asset_id}
+              onChange={e => {
+                const device = devices.find(d => d.id === e.target.value);
+                setForm({
+                  ...form,
+                  asset_id: e.target.value,
+                  category: device?.kind === 'AP' ? 'network' : form.category,
+                });
+              }}
+            >
+              <option value="">{assets.data ? 'Choose a PC or access point…' : 'Loading…'}</option>
+              {devices.map(a => (
+                <option key={a.id} value={a.id}>
+                  {a.tag} · {a.lab_name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Problem" id="new-ticket-category">
+            <Select
+              id="new-ticket-category"
+              value={form.category}
+              onChange={e => setForm({ ...form, category: e.target.value })}
+            >
+              {Object.entries(CATEGORY_LABEL).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <Field label="Title" id="new-ticket-title">
+          <input
+            id="new-ticket-title"
+            data-testid="new-ticket-title"
+            required
+            minLength={4}
+            maxLength={150}
+            value={form.title}
+            onChange={e => setForm({ ...form, title: e.target.value })}
+            placeholder={`e.g. ${CHECK_LABEL.network} lost in the lecture theatre`}
+          />
+        </Field>
+        <Field label="What is wrong?" id="new-ticket-description">
+          <textarea
+            id="new-ticket-description"
+            data-testid="new-ticket-description"
+            required
+            rows={3}
+            maxLength={3000}
+            value={form.description}
+            onChange={e => setForm({ ...form, description: e.target.value })}
+            placeholder="Symptoms, who reported it, anything already tried"
+            className="resize-none"
+          />
+        </Field>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label="Priority" id="new-ticket-priority">
+            <Select
+              id="new-ticket-priority"
+              value={form.priority}
+              onChange={e => setForm({ ...form, priority: e.target.value as Priority })}
+            >
+              {(['high', 'medium', 'low'] as Priority[]).map(p => (
+                <option key={p} value={p}>
+                  {PRIORITY_LABEL[p]}: fix within {SLA_HOURS[p]}h
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field label="Assign to (optional)" id="new-ticket-assignee">
+            <Select
+              id="new-ticket-assignee"
+              value={form.assignee_id}
+              onChange={e => setForm({ ...form, assignee_id: e.target.value })}
+            >
+              <option value="">Decide later</option>
+              {engineers.map(u => (
+                <option key={u.id} value={u.id}>
+                  {u.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <ErrorBox error={error || assets.error} />
+        <div className="mt-2 flex items-center justify-end gap-2.5 border-t border-slate-200 pt-3 dark:border-slate-800">
+          <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" id="submit-new-ticket" disabled={busy}>
+            <Send size={14} />
+            {busy ? 'Saving…' : 'Create Ticket'}
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }

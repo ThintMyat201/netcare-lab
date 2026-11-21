@@ -156,8 +156,24 @@ async def remove_user(id: str, user=Depends(current)):
     await db.users.delete_many({'id': id})
     await db.sessions.delete_many({'user_id': id})
     await db.shifts.update_many(
-        {'assistant_id': id, 'cancelled': False, 'completed_at': None, 'start': {'$gt': stamp()}},
+        {'assistant_id': id, 'cancelled': False, 'started_at': None, 'start': {'$gt': stamp()}},
         {'$set': {'cancelled': True}},
+    )
+    # An engineer's unfinished tickets go back to the administrator's New queue to be assigned again.
+    await db.tickets.update_many(
+        {'assigned_to': id, 'status': {'$in': ['assigned', 'in_progress']}},
+        {
+            '$set': {'status': 'new', 'assigned_to': None, 'assigned_name': None, 'updated_at': stamp()},
+            '$push': {
+                'events': {
+                    'actor': user['name'],
+                    'actor_id': user['id'],
+                    'action': 'Returned to the New queue',
+                    'notes': f'{target["name"]} was removed from the team.',
+                    'timestamp': stamp(),
+                }
+            },
+        },
     )
     await audit(
         user, 'Team member removed', f'Removed team member {target["name"]} ({roleLabel(target.get("role", ""))})', id

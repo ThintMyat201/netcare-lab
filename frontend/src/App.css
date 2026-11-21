@@ -1201,36 +1201,26 @@ button.password-eye-btn:hover {
 }
 
 .status.online,
-.status.active,
-.status.acknowledged,
-.status.resolved {
+.status.active {
   color: var(--green);
   border-color: #54d6aa50;
   background: #54d6aa14;
 }
 
 .status.congested,
-.status.handover_due,
-.status.pending,
-.status.medium,
-.status.missed {
+.status.medium {
   color: var(--amber);
   border-color: #edb75e60;
   background: #edb75e14;
 }
 
 .status.offline,
-.status.cancelled,
 .status.high {
   color: var(--red);
   border-color: #f47e8955;
   background: #f47e8914;
 }
 
-.status.in_progress,
-.status.accepted,
-.status.open,
-.status.upcoming,
 .status.low {
   color: var(--blue);
   border-color: #6a9ffc50;
@@ -3047,28 +3037,14 @@ button.password-eye-btn:hover {
   border-color: var(--amber) !important;
 }
 
-.status.on_duty,
-.status.completed {
+.status.on_duty {
   color: var(--green);
   background: #48d59d18;
   border-color: #48d59d45;
 }
 
-.status.on_duty i,
-.status.completed i {
+.status.on_duty i {
   background: var(--green);
-}
-
-.status.pending_ack,
-.status.awaiting_ack {
-  color: var(--amber);
-  background: #f2ba5c18;
-  border-color: #f2ba5c45;
-}
-
-.status.pending_ack i,
-.status.awaiting_ack i {
-  background: var(--amber);
 }
 
 .login-page {
@@ -7794,4 +7770,63 @@ input[aria-invalid='true'] {
 .btn.outline:focus-visible {
   outline: none !important;
   box-shadow: 0 0 0 2px rgba(100, 156, 251, 0.45) !important;
+}
+
+/* ---- Workflow status pills (lib/flow.ts). The colour says whose turn it is. ---------------------------------- */
+/* New: the administrator must assign it. */
+.status.new {
+  color: var(--amber);
+  border-color: #f2ba5c60;
+  background: #f2ba5c14;
+}
+
+/* Assigned / Scheduled: waiting for the person it belongs to. */
+.status.assigned,
+.status.scheduled {
+  color: var(--blue);
+  border-color: #649cfb50;
+  background: #649cfb14;
+}
+
+/* In Progress: an engineer is working on it. */
+.status.in_progress {
+  color: #a78bfa;
+  border-color: #a78bfa55;
+  background: #a78bfa14;
+}
+
+.light-theme .status.in_progress {
+  color: #7c3aed;
+}
+
+/* Resolved: fixed, the administrator must verify it. */
+.status.resolved {
+  color: #2dd4bf;
+  border-color: #2dd4bf55;
+  background: #2dd4bf14;
+}
+
+.light-theme .status.resolved {
+  color: #0d9488;
+}
+
+/* Done: nothing left to do. */
+.status.closed,
+.status.completed,
+.status.cancelled {
+  color: var(--faint);
+  border-color: #8b96a840;
+  background: #8b96a812;
+}
+
+.status.completed i,
+.status.closed i,
+.status.cancelled i {
+  background: currentColor;
+}
+
+.status.missed {
+  color: var(--red);
+  border-color: #f47e8955;
+  background: #f47e8914;
 }

@@ -1,18 +1,56 @@
-"""Lab inspections (checklists) and the incident tickets that failed checks and fault reports open."""
+"""Equipment Checklist (PC inspections) and incident tickets.
+
+The workflow, one step per role:
+  IT Assistant (on duty) inspects a PC → any failed check reports a fault → ticket  New
+  Administrator assigns it to a Network Engineer and sets its priority  →           Assigned
+  The engineer starts work →                                                         In Progress
+  The engineer fixes it and writes what was done →                                   Resolved
+  The administrator verifies the fix → Closed, or reopens it → back to the engineer (Assigned)
+"""
 
 import hashlib
 import json
-import re
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from core import db, uid, stamp, audit, authorize, lease, Document, Input, duty_state
+from core import (
+    db,
+    uid,
+    stamp,
+    audit,
+    authorize,
+    lease,
+    due_at,
+    Document,
+    Input,
+    TICKET_NEXT_STEP,
+)
 from auth import current
 from inventory import get_asset
 
 router = APIRouter(prefix='/api')
+
+# The five checks of every PC inspection, in the order the assistant goes through them.
+CHECKS = {
+    'power': 'Power & boot',
+    'display': 'Monitor & display',
+    'peripherals': 'Keyboard & mouse',
+    'network': 'Network connection',
+    'software': 'Required software',
+}
+NOTE_MIN = 10  # characters: fault descriptions, fix notes, reasons
+STATUS_LABEL = {
+    'new': 'New',
+    'assigned': 'Assigned',
+    'in_progress': 'In Progress',
+    'resolved': 'Resolved',
+    'closed': 'Closed',
+}
+SYSTEM = {'id': 'system', 'name': 'Atlas NetCare'}
+
+Priority = Literal['low', 'medium', 'high']
 
 
 class ChecklistInput(Input):
@@ -22,238 +60,209 @@ class ChecklistInput(Input):
     notes: str = Field(default='', max_length=2000)
 
 
-class IncidentInput(Input):
+class TicketInput(Input):
+    """An administrator logs a fault directly (a phone call, an e-mail, a monitoring alert)."""
+
     asset_id: str
     category: Literal['power', 'display', 'peripherals', 'network', 'software', 'other']
     title: str = Field(min_length=4, max_length=150)
-    description: str = Field(min_length=4, max_length=3000)
-    priority: Literal['low', 'medium', 'high'] = 'medium'
+    description: str = Field(min_length=NOTE_MIN, max_length=3000)
+    priority: Priority = 'medium'
+    assignee_id: str | None = None
 
 
-class TicketPatch(Input):
-    status: Literal['in_progress', 'resolved']
-    resolution_notes: str = Field(default='', max_length=3000)
-
-
-class TicketCommentInput(Input):
-    comment: str = Field(min_length=2, max_length=2000)
-
-
-class TicketAssignInput(Input):
+class AssignInput(Input):
     assignee_id: str = Field(min_length=1, max_length=100)
+    priority: Priority | None = None
     note: str = Field(default='', max_length=500)
 
 
+class NoteInput(Input):
+    notes: str = Field(default='', max_length=3000)
+
+
+class CommentInput(Input):
+    comment: str = Field(min_length=2, max_length=2000)
+
+
 def ticket_scope(user):
-    """Who sees which tickets: administrators everything; engineers the tickets assigned to them;
-    assistants (read-only) the faults they reported, so an inspection's outcome can be followed."""
+    """Administrators see every ticket; engineers the ones assigned to them; assistants (read-only) the faults
+    they reported, so they can follow what happened to them."""
     if user.get('role') == 'admin':
         return {}
-    if user.get('role') == 'assistant':
-        return {'$or': [{'reporter_ids': user['id']}, {'created_by': user['id']}]}
-    return {'assigned_to': user['id']}
+    if user.get('role') == 'engineer':
+        return {'assigned_to': user['id']}
+    return {'reporter_ids': user['id']}
 
 
 def checklist_scope(user):
-    """Administrators audit every inspection; an assistant sees the inspections they made on their own shifts."""
+    """Administrators audit every inspection; an assistant sees their own."""
     return {} if user.get('role') == 'admin' else {'created_by': user['id']}
 
 
-def ticket_role(ticket):
-    """Every incident, Tier 1 (PC / device) or Tier 2 (network / AP), is fixed by a Network Engineer.
-
-    The tier still classifies the fault (and sets its default priority); it no longer changes who works it.
-    """
-    return 'engineer'
+def event(user, action, notes=''):
+    return {'actor': user['name'], 'actor_id': user['id'], 'action': action, 'notes': notes, 'timestamp': stamp()}
 
 
-async def on_duty_shift(assistant_id, lab_id):
-    """The assistant's shift for this lab that is currently on duty or acknowledged, if any."""
-    candidates = await db.shifts.find(
+async def on_duty_shift(user, lab_id):
+    """The assistant's started, not yet ended shift in this lab: the only time they may inspect its PCs."""
+    return await db.shifts.find_one(
         {
-            '$or': [
-                {'assistant_id': assistant_id},
-                {'assistant_name': {'$regex': f'^{re.escape(str(assistant_id))}$', '$options': 'i'}},
-            ],
+            'assistant_id': user['id'],
+            'lab_id': lab_id,
             'cancelled': False,
+            'started_at': {'$ne': None},
             'completed_at': None,
         },
         {'_id': 0},
-    ).to_list(100)
-    user = await db.users.find_one({'id': assistant_id}, {'_id': 0})
-    if user and user.get('name'):
-        more = await db.shifts.find(
-            {
-                'assistant_name': {'$regex': f'^{re.escape(user["name"])}$', '$options': 'i'},
-                'cancelled': False,
-                'completed_at': None,
-            },
-            {'_id': 0},
-        ).to_list(100)
-        candidates.extend(more)
-
-    def norm(v):
-        v = str(v).lower()
-        if 'lab-4' in v or 'lab-c' in v or 'lab c' in v or 'b-04-05' in v:
-            return 'lab-4'
-        if 'lab-3' in v or 'innovation' in v or 'cisco' in v or 'tech lab 5-02' in v:
-            return 'lab-3'
-        if 'lab-2' in v or 'lab-b' in v or 'lab b' in v or 'b-04-04' in v:
-            return 'lab-2'
-        if 'lab-1' in v or 'lab-a' in v or 'lab a' in v or 'b-04-03' in v:
-            return 'lab-1'
-        return v
-
-    target_lab = norm(lab_id)
-    matched = [s for s in candidates if norm(s.get('lab_id')) == target_lab or norm(s.get('lab_name')) == target_lab]
-    on_duty = sorted(
-        (
-            s
-            for s in matched
-            if duty_state(s) in ('on_duty', 'accepted')
-            or s.get('acknowledged_at')
-            or s.get('status') == 'acknowledged'
-        ),
-        key=lambda s: s['start'],
     )
-    return on_duty[0] if on_duty else None
 
 
-async def route_assignee():
-    """Automatic routing: the active Network Engineer with the fewest unresolved tickets (ties by name).
-    With no active engineer the ticket waits, unassigned, for an administrator."""
-    engineers = await db.users.find({'role': 'engineer', 'active': True}, {'_id': 0, 'password_hash': 0}).to_list(50)
-    if not engineers:
-        return None, 'no active Network Engineer'
-    load = {
-        e['id']: await db.tickets.count_documents({'assigned_to': e['id'], 'status': {'$ne': 'resolved'}})
-        for e in engineers
-    }
-    pick = min(engineers, key=lambda e: (load[e['id']], e['name']))
-    return pick, f'fewest open tickets ({load[pick["id"]]})'
-
-
-async def open_ticket(asset, category, title, description, user, priority='medium'):
-    key = f'{asset["id"]}:{category}'
-    is_net = category == 'network' or asset.get('kind') == 'AP'
-    tier = 'Tier 2 · Network / Connectivity' if is_net else 'Tier 1 · Hardware / Peripheral'
-    assigned_role = 'engineer'
-    assignee, reason = await route_assignee()
-    queue = 'Network Engineer · Tier 2 network' if is_net else 'Network Engineer · Tier 1 device'
-    events = [
-        {'actor': user['name'], 'action': 'Ticket opened', 'timestamp': stamp()},
-        {
-            'actor': 'Atlas Routing Engine',
-            'action': f'Auto-assigned to {assignee["name"]} · {queue}' if assignee else f'Queued for {queue}',
-            'notes': reason if assignee else f'{reason}; waiting for an administrator to assign.',
-            'timestamp': stamp(),
-        },
-    ]
+async def next_number():
     counter = await db.counters.find_one_and_update(
         {'key': 'ticket'}, {'$inc': {'value': 1}}, upsert=True, return_document=ReturnDocument.AFTER
     )
-    row = {
-        'id': uid(),
-        'number': f'INC-{counter["value"]}',
-        'asset_id': asset['id'],
-        'asset_tag': asset['tag'],
-        'lab_name': asset['lab_name'],
-        'category': category,
-        'tier': tier,
-        'assigned_role': assigned_role,
-        'assigned_to': assignee['id'] if assignee else None,
-        'assigned_name': assignee['name'] if assignee else None,
-        'title': title,
-        'description': description,
-        'status': 'open',
-        'priority': 'high' if is_net and priority == 'medium' else priority,
-        'active_key': key,
-        'created_by': user['id'],
-        'created_at': stamp(),
-        'updated_at': stamp(),
-        'resolution_notes': '',
-        'events': events,
+    return f'INC-{counter["value"]}'
+
+
+async def report_fault(asset, user, *, category, title, description, failed_checks=(), priority=None):
+    """Open a New ticket for this device, or add the report to the ticket already open for it.
+
+    Returns (ticket, created). There is one open ticket per device, so a fault seen twice is one job.
+    A report on a ticket the engineer marked Resolved means the fix did not hold: it goes back to them."""
+    existing = await db.tickets.find_one({'active_key': asset['id']}, {'_id': 0})
+    if not existing:
+        at = stamp()
+        priority = priority or ('high' if category == 'network' else 'medium')
+        row = {
+            'id': uid(),
+            'number': await next_number(),
+            'asset_id': asset['id'],
+            'asset_tag': asset['tag'],
+            'asset_kind': asset.get('kind'),
+            'lab_id': asset.get('lab_id'),
+            'lab_name': asset.get('lab_name'),
+            'category': category,
+            'failed_checks': list(failed_checks),
+            'title': title,
+            'description': description,
+            'status': 'new',
+            'priority': priority,
+            'due_at': due_at(at, priority),
+            'assigned_to': None,
+            'assigned_name': None,
+            'resolution_notes': '',
+            'active_key': asset['id'],
+            'reporter_ids': [user['id']],
+            'report_count': 1,
+            'created_by': user['id'],
+            'created_by_name': user['name'],
+            'created_at': at,
+            'updated_at': at,
+            'events': [event(user, 'Fault reported', description)],
+        }
+        try:
+            await db.tickets.insert_one(row.copy())
+            return row, True
+        except DuplicateKeyError:  # someone reported the same device at the same moment
+            existing = await db.tickets.find_one({'active_key': asset['id']}, {'_id': 0})
+            if not existing:
+                raise HTTPException(409, 'Another report for this device is being saved. Please retry.')
+    labels = ', '.join(CHECKS.get(c, c) for c in failed_checks) or title
+    events = [event(user, 'Reported again', f'{labels}: {description}')]
+    change = {'updated_at': stamp()}
+    reopen = existing['status'] == 'resolved'
+    if reopen:
+        change['status'] = 'assigned'
+        events.append(
+            event(SYSTEM, 'Reopened', 'The fault was found again after the fix, so it went back to the engineer.')
+        )
+    update = {
+        '$set': change,
+        '$addToSet': {'reporter_ids': user['id'], 'failed_checks': {'$each': list(failed_checks)}},
+        '$push': {'events': {'$each': events}},
+        '$inc': {'report_count': 1},
     }
-    try:
-        ticket = await db.tickets.find_one_and_update(
-            {'active_key': key},
-            {'$setOnInsert': row, '$addToSet': {'reporter_ids': user['id']}},
-            upsert=True,
-            return_document=ReturnDocument.AFTER,
-            projection={'_id': 0},
-        )
-    except DuplicateKeyError:
-        ticket = await db.tickets.find_one_and_update(
-            {'active_key': key},
-            {'$addToSet': {'reporter_ids': user['id']}},
-            return_document=ReturnDocument.AFTER,
-            projection={'_id': 0},
-        )
-        if not ticket:
-            return await open_ticket(asset, category, title, description, user, priority)
-    return ticket
+    if reopen:
+        update['$unset'] = {'resolved_at': '', 'resolution_notes': ''}
+    ticket = await db.tickets.find_one_and_update(
+        {'id': existing['id']}, update, projection={'_id': 0}, return_document=ReturnDocument.AFTER
+    )
+    return ticket, False
+
+
+async def confirm_fix(asset, user):
+    """A PC that passes its inspection while its ticket waits for verification: evidence for the administrator."""
+    await db.tickets.update_one(
+        {'active_key': asset['id'], 'status': 'resolved'},
+        {'$push': {'events': event(user, 'Passed inspection', 'All five checks passed after the fix.')}},
+    )
+
+
+# ---- Equipment Checklist ----------------------------------------------------------------------------------------
 
 
 @router.post('/checklists', response_model=Document)
 async def submit_checklist(body: ChecklistInput, user=Depends(current)):
-    await authorize(user, 'checklist')
-    if set(body.checks) != {'power', 'display', 'peripherals', 'network', 'software'}:
-        raise HTTPException(422, 'Complete all five required checks.')
+    await authorize(user, 'inspect')
+    if set(body.checks) != set(CHECKS):
+        raise HTTPException(422, 'Complete all five checks.')
+    failed = [c for c in CHECKS if body.checks[c] == 'fail']
+    if failed and len(body.notes) < NOTE_MIN:
+        raise HTTPException(
+            422, f'Describe the fault (at least {NOTE_MIN} characters). It becomes the ticket description.'
+        )
+    # Each submission carries a request_id: a retry after a dropped connection replays, it never duplicates.
     fingerprint = hashlib.sha256(json.dumps(body.model_dump(), sort_keys=True).encode()).hexdigest()
     async with lease(f'checklist:{user["id"]}:{body.request_id}'):
-        query = {'created_by': user['id'], 'request_id': body.request_id}
-        existing = await db.checklists.find_one(query, {'_id': 0})
+        existing = await db.checklists.find_one({'created_by': user['id'], 'request_id': body.request_id}, {'_id': 0})
         if existing:
             if existing['fingerprint'] != fingerprint:
-                raise HTTPException(409, 'This submission key belongs to a different checklist.')
+                raise HTTPException(409, 'This submission key belongs to a different inspection.')
             return {**existing, 'replayed': True}
         asset = await get_asset(body.asset_id)
         if asset['kind'] != 'PC':
-            raise HTTPException(422, 'Checklists are only available for workstations.')
-        shift = await on_duty_shift(user['id'], asset.get('lab_id'))
+            raise HTTPException(422, 'Only PCs are inspected with the equipment checklist.')
+        shift = await on_duty_shift(user, asset.get('lab_id'))
         if not shift:
             raise HTTPException(
-                409,
-                f'Acknowledge your shift for {asset.get("lab_name", "this lab")} before inspecting its workstations.',
+                409, f'Start your shift in {asset.get("lab_name", "this lab")} before inspecting its PCs.'
             )
-        tickets = []
-        for category, result in body.checks.items():
-            if result == 'fail':
-                t = await open_ticket(
-                    asset,
-                    category,
-                    f'{category.title()} check failed',
-                    body.notes or 'Failed during equipment inspection.',
-                    user,
-                )
-                tickets.append(
-                    {
-                        'id': t['id'],
-                        'number': t['number'],
-                        'category': category,
-                        'tier': t.get('tier'),
-                        'assigned_role': t.get('assigned_role'),
-                        'assigned_name': t.get('assigned_name'),
-                    }
-                )
+        ticket_ref = None
+        if failed:
+            labels = ', '.join(CHECKS[c] for c in failed)
+            ticket, created = await report_fault(
+                asset,
+                user,
+                category='network' if 'network' in failed else failed[0],
+                failed_checks=failed,
+                title=f'{labels} failed',
+                description=body.notes,
+            )
+            ticket_ref = {'id': ticket['id'], 'number': ticket['number'], 'status': ticket['status'], 'new': created}
+        else:
+            await confirm_fix(asset, user)
         row = {
             'id': uid(),
             **body.model_dump(),
             'fingerprint': fingerprint,
             'asset_tag': asset['tag'],
             'lab_id': asset.get('lab_id'),
-            'lab_name': asset['lab_name'],
+            'lab_name': asset.get('lab_name'),
             'shift_id': shift['id'],
+            'result': 'failed' if failed else 'passed',
+            'failed_checks': failed,
+            'ticket': ticket_ref,
             'created_by': user['id'],
             'created_by_name': user['name'],
             'created_at': stamp(),
-            'tickets': tickets,
-            'result': 'failed' if tickets else 'passed',
         }
         await db.checklists.insert_one(row.copy())
-        await audit(
-            user, 'Checklist submitted', f'{asset["tag"]} · {row["result"]} · {len(tickets)} ticket(s)', row['id']
-        )
+        if failed:
+            outcome = f'fault: {", ".join(CHECKS[c] for c in failed)} · {ticket_ref["number"]}'
+        else:
+            outcome = 'all checks passed'
+        await audit(user, 'PC inspected', f'{asset["tag"]} · {outcome}', row['id'])
         return {**row, 'replayed': False}
 
 
@@ -263,7 +272,7 @@ async def checklists(user=Depends(current)):
     return (
         await db.checklists.find(checklist_scope(user), {'_id': 0, 'fingerprint': 0})
         .sort('created_at', -1)
-        .to_list(500)
+        .to_list(2000)
     )
 
 
@@ -272,23 +281,17 @@ async def checklist(id: str, user=Depends(current)):
     await authorize(user, 'view')
     row = await db.checklists.find_one({'id': id, **checklist_scope(user)}, {'_id': 0, 'fingerprint': 0})
     if not row:
-        raise HTTPException(404, 'Checklist not found.')
+        raise HTTPException(404, 'Inspection not found.')
     return row
 
 
-@router.post('/incidents', response_model=Document)
-async def incident(body: IncidentInput, user=Depends(current)):
-    await authorize(user, 'incident')
-    asset = await get_asset(body.asset_id)
-    t = await open_ticket(asset, body.category, body.title, body.description, user, body.priority)
-    await audit(user, 'Incident reported', f'{asset["tag"]} · linked to {t["number"]}', t['id'])
-    return t
+# ---- Incident tickets -------------------------------------------------------------------------------------------
 
 
 @router.get('/tickets', response_model=list[Document])
 async def tickets(user=Depends(current)):
     await authorize(user, 'view')
-    return await db.tickets.find(ticket_scope(user), {'_id': 0}).sort('created_at', -1).to_list(500)
+    return await db.tickets.find(ticket_scope(user), {'_id': 0}).sort('created_at', -1).to_list(2000)
 
 
 @router.get('/tickets/{id}', response_model=Document)
@@ -300,124 +303,184 @@ async def ticket(id: str, user=Depends(current)):
     return row
 
 
-@router.patch('/tickets/{id}', response_model=Document)
-async def progress(id: str, body: TicketPatch, user=Depends(current)):
-    await authorize(user, 'tickets')
+async def load_ticket(id):
     row = await db.tickets.find_one({'id': id}, {'_id': 0})
     if not row:
         raise HTTPException(404, 'Ticket not found.')
-    role = ticket_role(row)
-    if user['role'] != role:
-        await audit(user, 'Access denied', f'{row["number"]} belongs to the {role} queue')
-        raise HTTPException(403, 'Tickets are fixed by Network Engineers.')
-    if row.get('assigned_to') and row['assigned_to'] != user['id']:
-        raise HTTPException(
-            403,
-            f'This ticket is assigned to {row.get("assigned_name") or "someone else"}. '
-            'Ask an administrator to reassign it.',
-        )
-    if row['status'] == 'resolved':
-        raise HTTPException(409, 'Resolved tickets are read-only. Report a new incident if the fault returns.')
-    if row['status'] == body.status:
-        return row
-    if body.status == 'resolved' and row['status'] != 'in_progress':
-        raise HTTPException(409, 'Start the investigation before resolving this ticket.')
-    if body.status == 'resolved' and len(body.resolution_notes.strip()) < 10:
-        raise HTTPException(422, 'Resolution notes must contain at least 10 characters.')
-    change = {
-        'status': body.status,
-        'updated_at': stamp(),
-        'assigned_role': role,
-        'assigned_to': user['id'],
-        'assigned_name': user['name'],
-    }
-    update = {
-        '$set': change,
-        '$push': {
-            'events': {
-                'actor': user['name'],
-                'action': 'Resolved' if body.status == 'resolved' else 'Investigation started',
-                'notes': body.resolution_notes,
-                'timestamp': stamp(),
-            }
-        },
-    }
-    if body.status == 'resolved':
-        change.update(resolution_notes=body.resolution_notes, resolved_at=stamp())
-        update['$unset'] = {'active_key': ''}
+    return row
+
+
+async def my_ticket(id, user):
+    """A ticket the signed-in engineer may work on: only one an administrator assigned to them."""
+    row = await load_ticket(id)
+    if row.get('assigned_to') != user['id']:
+        await audit(user, 'Access denied', f'{row["number"]} is not assigned to them')
+        raise HTTPException(403, 'This ticket is not assigned to you. An administrator assigns tickets.')
+    return row
+
+
+def wrong_status(row, allowed):
+    current_label = STATUS_LABEL[row['status']]
+    return HTTPException(
+        409, f'This ticket is {current_label} (next step: {TICKET_NEXT_STEP[row["status"]].lower()}); {allowed}.'
+    )
+
+
+async def transition(row, change, events, unset=None):
+    """Save a step only if nobody changed the ticket in the meantime (optimistic concurrency)."""
+    update = {'$set': {**change, 'updated_at': stamp()}, '$push': {'events': {'$each': events}}}
+    if unset:
+        update['$unset'] = unset
     result = await db.tickets.find_one_and_update(
-        {'id': id, 'status': row['status'], 'assigned_to': row.get('assigned_to')},
+        {'id': row['id'], 'status': row['status'], 'assigned_to': row.get('assigned_to')},
         update,
         projection={'_id': 0},
         return_document=ReturnDocument.AFTER,
     )
     if not result:
-        raise HTTPException(409, 'This ticket changed. Refresh and try again.')
-    await audit(user, 'Ticket ' + body.status.replace('_', ' '), f'{row["number"]} · {row["asset_tag"]}', id)
+        raise HTTPException(409, 'Someone else just changed this ticket. Refresh and try again.')
+    return result
+
+
+async def assign(row, user, assignee_id, priority=None, note=''):
+    if row['status'] in ('resolved', 'closed'):
+        raise wrong_status(row, 'only New, Assigned or In Progress tickets can be (re)assigned')
+    engineer = await db.users.find_one(
+        {'id': assignee_id, 'role': 'engineer', 'active': True}, {'_id': 0, 'password_hash': 0}
+    )
+    if not engineer:
+        raise HTTPException(422, 'Choose an active Network Engineer.')
+    priority = priority or row['priority']
+    change, events = {}, []
+    if row.get('assigned_to') != engineer['id']:
+        verb = 'Reassigned' if row.get('assigned_to') else 'Assigned'
+        events.append(event(user, f'{verb} to {engineer["name"]}', note))
+        change.update(status='assigned', assigned_to=engineer['id'], assigned_name=engineer['name'])
+        change['assigned_at'] = row.get('assigned_at') or stamp()
+    elif note:
+        events.append(event(user, 'Note for the engineer', note))
+    if priority != row['priority']:
+        due = due_at(row['created_at'], priority)
+        events.append(event(user, f'Priority set to {priority.title()}', f'Due {due[:16].replace("T", " ")}'))
+        change.update(priority=priority, due_at=due)
+    if not events:
+        return row
+    result = await transition(row, change, events)
+    detail = f'{row["number"]} · {row["asset_tag"]} → {engineer["name"]} · {priority} priority'
+    await audit(user, 'Ticket assigned', detail, row['id'])
+    return result
+
+
+@router.post('/tickets', response_model=Document)
+async def create_ticket(body: TicketInput, user=Depends(current)):
+    await authorize(user, 'report')
+    asset = await get_asset(body.asset_id)
+    row, created = await report_fault(
+        asset, user, category=body.category, title=body.title, description=body.description, priority=body.priority
+    )
+    await audit(
+        user, 'Ticket created' if created else 'Fault reported again', f'{asset["tag"]} · {row["number"]}', row['id']
+    )
+    if body.assignee_id and row['status'] == 'new':
+        row = await assign(row, user, body.assignee_id, body.priority)
+    return {**row, 'created': created}
+
+
+@router.post('/tickets/{id}/assign', response_model=Document)
+async def assign_ticket(id: str, body: AssignInput, user=Depends(current)):
+    """Administrators give a ticket to a Network Engineer, and set how urgent it is."""
+    await authorize(user, 'dispatch')
+    return await assign(await load_ticket(id), user, body.assignee_id, body.priority, body.note.strip())
+
+
+@router.post('/tickets/{id}/start', response_model=Document)
+async def start_work(id: str, user=Depends(current)):
+    await authorize(user, 'fix')
+    row = await my_ticket(id, user)
+    if row['status'] == 'in_progress':
+        return row
+    if row['status'] != 'assigned':
+        raise wrong_status(row, 'only an Assigned ticket can be started')
+    result = await transition(row, {'status': 'in_progress', 'started_at': stamp()}, [event(user, 'Work started')])
+    await audit(user, 'Work started', f'{row["number"]} · {row["asset_tag"]}', id)
+    return result
+
+
+@router.post('/tickets/{id}/resolve', response_model=Document)
+async def resolve(id: str, body: NoteInput, user=Depends(current)):
+    await authorize(user, 'fix')
+    row = await my_ticket(id, user)
+    if row['status'] == 'resolved':
+        return row
+    if row['status'] != 'in_progress':
+        raise wrong_status(row, 'start work before resolving it')
+    notes = body.notes.strip()
+    if len(notes) < NOTE_MIN:
+        raise HTTPException(422, f'Describe what you fixed (at least {NOTE_MIN} characters).')
+    result = await transition(
+        row,
+        {'status': 'resolved', 'resolved_at': stamp(), 'resolution_notes': notes},
+        [event(user, 'Resolved', notes)],
+    )
+    await audit(user, 'Ticket resolved', f'{row["number"]} · {row["asset_tag"]}', id)
+    return result
+
+
+@router.post('/tickets/{id}/close', response_model=Document)
+async def close(id: str, body: NoteInput, user=Depends(current)):
+    """Verify a fix and close the ticket, or close a New report that needs no repair (with the reason)."""
+    await authorize(user, 'verify')
+    row = await load_ticket(id)
+    notes = body.notes.strip()
+    if row['status'] == 'closed':
+        return row
+    if row['status'] == 'resolved':
+        action = 'Closed: fix verified'
+    elif row['status'] == 'new':
+        if len(notes) < NOTE_MIN:
+            raise HTTPException(422, f'Explain why this report needs no repair (at least {NOTE_MIN} characters).')
+        action = 'Closed without repair'
+    else:
+        raise wrong_status(row, 'wait until the engineer resolves it, then verify it')
+    result = await transition(
+        row, {'status': 'closed', 'closed_at': stamp()}, [event(user, action, notes)], {'active_key': ''}
+    )
+    await audit(user, 'Ticket closed', f'{row["number"]} · {row["asset_tag"]} · {action}', id)
+    return result
+
+
+@router.post('/tickets/{id}/reopen', response_model=Document)
+async def reopen(id: str, body: NoteInput, user=Depends(current)):
+    """The fix did not hold: send the ticket back to the same engineer, with what is still wrong."""
+    await authorize(user, 'verify')
+    row = await load_ticket(id)
+    if row['status'] != 'resolved':
+        raise wrong_status(row, 'only a Resolved ticket can be reopened')
+    notes = body.notes.strip()
+    if len(notes) < NOTE_MIN:
+        raise HTTPException(422, f'Tell the engineer what is still wrong (at least {NOTE_MIN} characters).')
+    result = await transition(
+        row, {'status': 'assigned'}, [event(user, 'Reopened', notes)], {'resolved_at': '', 'resolution_notes': ''}
+    )
+    await audit(user, 'Ticket reopened', f'{row["number"]} · {row["asset_tag"]}', id)
     return result
 
 
 @router.post('/tickets/{id}/comment', response_model=Document)
-async def add_ticket_comment(id: str, body: TicketCommentInput, user=Depends(current)):
+async def add_ticket_comment(id: str, body: CommentInput, user=Depends(current)):
     await authorize(user, 'view')
+    if user['role'] not in ('admin', 'engineer'):
+        raise HTTPException(403, 'Only administrators and engineers add notes to tickets.')
     row = await db.tickets.find_one({'id': id, **ticket_scope(user)}, {'_id': 0})
     if not row:
         raise HTTPException(404, 'Ticket not found.')
-    ev = {'actor': user['name'], 'action': 'Troubleshooting note added', 'notes': body.comment, 'timestamp': stamp()}
+    if row['status'] == 'closed':
+        raise HTTPException(409, 'Closed tickets are read-only.')
     updated = await db.tickets.find_one_and_update(
         {'id': id},
-        {'$set': {'updated_at': stamp()}, '$push': {'events': ev}},
+        {'$set': {'updated_at': stamp()}, '$push': {'events': event(user, 'Note added', body.comment)}},
         projection={'_id': 0},
         return_document=ReturnDocument.AFTER,
     )
     await audit(user, 'Ticket note added', f'{row["number"]} · {body.comment[:40]}', id)
     return updated
-
-
-@router.post('/tickets/{id}/assign', response_model=Document)
-async def assign_ticket(id: str, body: TicketAssignInput, user=Depends(current)):
-    """Administrators hand an incident (any tier) to an active Network Engineer."""
-    await authorize(user, 'assign')
-    row = await db.tickets.find_one({'id': id}, {'_id': 0})
-    if not row:
-        raise HTTPException(404, 'Ticket not found.')
-    if row['status'] == 'resolved':
-        raise HTTPException(409, 'Resolved tickets are read-only. Report a new incident if the fault returns.')
-    role = ticket_role(row)
-    assignee = await db.users.find_one(
-        {'id': body.assignee_id, 'role': role, 'active': True}, {'_id': 0, 'password_hash': 0}
-    )
-    if not assignee:
-        raise HTTPException(422, 'Choose an active Network Engineer to assign this ticket to.')
-    if row.get('assigned_to') == assignee['id']:
-        return row
-    previous = row.get('assigned_name') if row.get('assigned_to') else None
-    event = {
-        'actor': user['name'],
-        'action': f'Reassigned to {assignee["name"]}' if previous else f'Assigned to {assignee["name"]}',
-        'notes': body.note.strip(),
-        'timestamp': stamp(),
-    }
-    result = await db.tickets.find_one_and_update(
-        {'id': id, 'status': row['status'], 'assigned_to': row.get('assigned_to')},
-        {
-            '$set': {
-                'assigned_to': assignee['id'],
-                'assigned_name': assignee['name'],
-                'assigned_role': role,
-                'updated_at': stamp(),
-            },
-            '$push': {'events': event},
-        },
-        projection={'_id': 0},
-        return_document=ReturnDocument.AFTER,
-    )
-    if not result:
-        raise HTTPException(409, 'This ticket changed. Refresh and try again.')
-    await audit(
-        user,
-        'Ticket assigned',
-        f'{row["number"]} · {row["asset_tag"]} → {assignee["name"]}' + (f' (was {previous})' if previous else ''),
-        id,
-    )
-    return result

@@ -9,7 +9,7 @@
 ![Security](https://img.shields.io/badge/Security-3--Tier%20RBAC%20%2B%20HttpOnly%20JWT-8B5CF6?style=for-the-badge)
 ![Status](https://img.shields.io/badge/University%20Project-Grade%20A%2B%20Ready-F59E0B?style=for-the-badge)
 
-*A full-stack, enterprise-grade web platform built to unify campus wireless telemetry monitoring, physical lab workstation inspections, automated Tier 1 / Tier 2 incident escalation, hardware asset management, and staff duty handovers across university laboratories and shared zones.*
+*A full-stack, enterprise-grade web platform built to unify campus wireless telemetry monitoring, physical lab workstation inspections, an assign-and-verify incident workflow, hardware asset management, and staff duty handovers across university laboratories and shared zones.*
 
 ---
 
@@ -17,9 +17,9 @@
 
 ## 📖 Executive Summary
 
-**Atlas NetCare** is an integrated campus IT operations platform engineered for **Asia Pacific University of Technology & Innovation (APU)** to eliminate operational silos across computer laboratories, academic blocks, and shared wireless zones. In many higher-education environments, wireless access-point monitoring, physical lab workstation readiness checks, incident ticketing, hardware inventory tracking, and student/staff assistant shift handovers are scattered across disconnected spreadsheets and standalone tools. Atlas NetCare consolidates these workflows into a single role-tailored operational portal featuring a **Live Wireless Telemetry & Fault Simulation Engine**, standardized **5-Point Workstation Checklists**, **Automated Tier 1 / Tier 2 Incident Routing**, and **Exportable SLA & Audit Compliance Reports**.
+**Atlas NetCare** is an integrated campus IT operations platform engineered for **Asia Pacific University of Technology & Innovation (APU)** to eliminate operational silos across computer laboratories, academic blocks, and shared wireless zones. In many higher-education environments, wireless access-point monitoring, physical lab workstation readiness checks, incident ticketing, hardware inventory tracking, and student/staff assistant shift handovers are scattered across disconnected spreadsheets and standalone tools. Atlas NetCare consolidates these workflows into a single role-tailored operational portal featuring a **Live Wireless Telemetry & Fault Simulation Engine**, standardized **5-Point Workstation Checklists**, **Admin-Dispatched Incident Tickets with Verified Fixes**, and **Exportable SLA & Audit Compliance Reports**.
 
-To demonstrate rigorous full-stack software engineering, clean domain boundaries, and production-grade reliability, the platform is built with an asynchronous **Python 3.12 & FastAPI** backend, a **13-collection indexed MongoDB** persistence layer powered by **Motor**, a strictly typed **React 19 + TypeScript 5.9 + Tailwind CSS** SPA supporting both Dark and Light themes, and **57 automated integration, simulation, and AST architecture tests**.
+To demonstrate rigorous full-stack software engineering, clean domain boundaries, and production-grade reliability, the platform is built with an asynchronous **Python 3.12 & FastAPI** backend, a **12-collection indexed MongoDB** persistence layer powered by **Motor**, a strictly typed **React 19 + TypeScript 5.9 + Tailwind CSS** SPA supporting both Dark and Light themes, and **74 automated integration, simulation, and AST architecture tests**.
 
 > **Academic Demonstration Note:** Wireless telemetry metrics, remote ICMP/PoE/5GHz diagnostics, radio remediation, and password-recovery notices are deterministically simulated so examiners and evaluators can safely inject, diagnose, and resolve realistic campus network faults live without connecting to physical university switches or wireless controllers. All operational records—users, sessions, locations, assets, checklists, tickets, shifts, alerts, telemetry samples, and audit logs—are persisted in **MongoDB**.
 
@@ -37,7 +37,7 @@ Why this implementation exemplifies software engineering best practices:
   - **Distributed Atomic Leases & Idempotency Fingerprinting**: Cross-worker short leases (`db.locks` with 30-second TTL) and compound `(created_by, request_id)` payload fingerprinting prevent race conditions on overlapping shift assignments, double-submitted checklists, and concurrent incident creation.
 - **⚡ High-Performance Asynchronous Design**:
   - **100% Non-Blocking Motor I/O & Strategic Indexing**: All database queries execute asynchronously over `motor.motor_asyncio`, backed by unique, compound, partial-filter (`active_key`), and automatic TTL indexes (`telemetry`, `sessions`, `locks`, `login_attempts`).
-  - **Side-Effect-Free Reads & 15s Background Worker**: `GET` endpoints never mutate database state. An asynchronous background maintenance loop (paired with an HMAC-authenticated `POST /api/cron/maintain` webhook) samples AP metrics every 15 seconds, opens/resolves threshold alerts, and generates shift reminders.
+  - **Side-Effect-Free Reads & 15s Background Worker**: `GET` endpoints never mutate database state. An asynchronous background maintenance loop (paired with an HMAC-authenticated `POST /api/cron/maintain` webhook) samples AP metrics every 15 seconds, opens/resolves threshold alerts, and (in demo mode) keeps the seeded shifts lined up with the clock.
 - **👥 3-Tier Role-Based Access Control (RBAC)**: Dual-layer authorization guards across React Router protected routes and FastAPI `authorize()` dependencies strictly isolate **IT Assistant**, **Network Engineer**, and **Administrator** capabilities while recording unauthorized attempts in the audit trail.
 
 ---
@@ -48,12 +48,13 @@ Why this implementation exemplifies software engineering best practices:
 | :--- | :---: | :---: | :---: |
 | **Campus Dashboard & CSV/PDF Snapshot (`/`)** | — | ✅ | ✅ |
 | **Personal Daily Activity Log (`/`)** | ✅ | — | — |
-| **Schedule, Assign & Cancel Staff Duty Roster (`/shifts`)** | — | — | ✅ |
-| **Acknowledge Own Shifts & Submit Handover (`/shifts`)** | ✅ (own only) | — | 👁️ Monitor |
-| **5-Point Workstation Inspections on an Acknowledged Shift (`/checklists`)** | ✅ (own labs) | — | 👁️ Audit View |
-| **Report Hardware or Network Faults** | ✅ (via inspections) | ✅ | ✅ |
-| **Fix Tickets, Tier 1 PC/Device and Tier 2 Network/AP (start / resolve) (`/tickets`)** | — | ✅ (assigned to them) | — |
-| **View All Tickets & Assign / Reassign to Engineers (`/tickets`)** | — | — | ✅ |
+| **Assign & Cancel Lab Shifts (`/shifts`)** | — | — | ✅ |
+| **Start Own Shift, End It with a Handover (`/shifts`)** | ✅ (own only) | — | 👁️ Monitor |
+| **5-Point PC Inspections While On Duty (`/checklists`)** | ✅ (own lab) | — | 👁️ Records |
+| **Report Faults** | ✅ (by failing a check) | — | ✅ (New Ticket / Monitoring) |
+| **Assign Tickets to Engineers & Set Priority (`/tickets`)** | — | — | ✅ |
+| **Fix Assigned Tickets: Start Work → Mark Resolved (`/tickets`)** | — | ✅ (assigned to them) | — |
+| **Verify Fixes: Close or Reopen (`/tickets`)** | — | — | ✅ |
 | **Live Wireless AP Telemetry, 24h Traffic Charts & Alerts (`/monitoring`)** | — | ✅ | ✅ |
 | **Remote Remediation: PoE Reboot / 5GHz Rebalance / Agent Restart (`/monitoring`)** | — | ✅ | — |
 | **Trigger & Reset Network Fault Simulations (demo) (`/monitoring`)** | — | ✅ | ✅ |
@@ -62,22 +63,24 @@ Why this implementation exemplifies software engineering best practices:
 | **Provision Staff Accounts, Roles & Password Resets (`/users`)** | — | — | ✅ |
 | **View & Export SLA Reports and Activity Audit Logs (`/reports`, `/audit`)** | — | — | ✅ |
 
-See [`docs/ROLE_WORKFLOWS.md`](docs/ROLE_WORKFLOWS.md) for the end-to-end Shift → Inspection → Ticket workflow per role.
+**The workflow in one line:** Admin plans a shift → the Assistant starts it and inspects every PC → a failed check reports a fault (**New**) → the Admin assigns an engineer (**Assigned**) → the Engineer starts work (**In Progress**) and fixes it (**Resolved**) → the Admin verifies the fix (**Closed**), or reopens it.
+
+See [`docs/ROLE_WORKFLOWS.md`](docs/ROLE_WORKFLOWS.md) for every rule per role, and [`docs/DEMO_SCRIPT.md`](docs/DEMO_SCRIPT.md) for an 8-minute walkthrough.
 
 ---
 
 ## 🗄️ Database Schema & Collection Structure
 
-The application is backed by a **13-collection indexed MongoDB database** (isolated automatically under `<DB_NAME>_atlas_demo` in demonstration mode) engineered for referential clarity, concurrency safety, and bounded storage:
+The application is backed by a **12-collection indexed MongoDB database** (isolated automatically under `<DB_NAME>_atlas_demo` in demonstration mode) engineered for referential clarity, concurrency safety, and bounded storage:
 
 ```
 +------------------+       +-------------------------+       +--------------------+
 |      users       | <---- |         sessions        |       |   login_attempts   |
 +------------------+       +-------------------------+       +--------------------+
   |      |      |
-  |      |      +--------> +-------------------------+       +--------------------+
-  |      |                 |         shifts          | ----> |     reminders      |
-  |      |                 +-------------------------+       +--------------------+
+  |      |      +--------> +-------------------------+
+  |      |                 |         shifts          |
+  |      |                 +-------------------------+
   |      |                              |
   |      |                              v
   |      |                 +-------------------------+       +--------------------+
@@ -106,11 +109,10 @@ The application is backed by a **13-collection indexed MongoDB database** (isola
 6. `telemetry`: Time-series wireless performance samples (`clients`, `load`, `throughput`, `latency`, `queue_depth`) indexed uniquely by `(asset_id, timestamp)` with a 7-day TTL retention policy.
 7. `alerts`: Automated fleet anomaly records (`congested`, `offline`, `stale`) deduplicated via a partial unique index on `active_key`.
 8. `checklists`: Standardized 5-point workstation inspection submissions (*Power & Boot*, *Display*, *Keyboard & Mouse*, *Network Connectivity*, *OS & Lab Software*) protected by a unique `(created_by, request_id)` idempotency index and SHA-256 payload fingerprint.
-9. `tickets`: End-to-end incident records (`INC-1001+`) with Tier 1 / Tier 2 routing, priority levels, partial-unique `active_key` (`<asset_id>:<category>`) deduplication, resolution notes, and embedded chronological `events` timelines.
-10. `shifts`: Duty roster blocks scheduled in Malaysia Time (`Asia/Kuala_Lumpur`, `UTC+8`) tracking start/end windows, acknowledgement timestamps, completion states, and structured handover notes.
-11. `reminders`: Role-isolated unacknowledged shift alerts indexed uniquely by `shift_id`.
-12. `audit`: Immutable chronological ledger of administrative, operational, and security events (`Signed in`, `Shift assigned`, `Ticket resolved`, `Scenario simulated`, `Access denied`).
-13. `locks` *(plus `counters`, `cron_runs` & `meta`)*: Distributed 30-second TTL mutex leases for conflict-free roster/ticket mutations, atomic `INC-*` sequence counters, idempotent cron execution tracking, and startup seed markers.
+9. `tickets`: Incident records (`INC-1001+`) moving New → Assigned → In Progress → Resolved → Closed, with the assigned engineer, priority and due time, the failed checks, a partial-unique `active_key` (the asset id: one open ticket per device), resolution notes, and an embedded `events` history.
+10. `shifts`: Lab shifts scheduled in Malaysia Time (`Asia/Kuala_Lumpur`, `UTC+8`) with their start/end window, when the assistant started and completed them, and the handover summary and note.
+11. `audit`: Immutable chronological ledger of administrative, operational, and security events (`Signed in`, `Shift assigned`, `Ticket resolved`, `Scenario simulated`, `Access denied`).
+12. `locks` *(plus `counters`, `cron_runs` & `meta`)*: Distributed 30-second TTL mutex leases for conflict-free roster/ticket mutations, atomic `INC-*` sequence counters, idempotent cron execution tracking, and startup seed markers.
 
 ---
 
@@ -125,8 +127,8 @@ netcare-lab/
 │   ├── campus.py                # Campus zone catalog, VLAN mapping, DHCP IP allocator & asset tagger
 │   ├── inventory.py             # Campus locations & hardware asset CRUD / archive endpoints
 │   ├── team.py                  # User provisioning, role assignment & password administration
-│   ├── roster.py                # MYT shift scheduling, overlap validation, acknowledgement & handovers
-│   ├── tickets.py               # Idempotent 5-point checklists, batch verification & ticket lifecycle
+│   ├── roster.py                # MYT shift scheduling, overlap validation, start / end with handover, PC board
+│   ├── tickets.py               # Idempotent 5-point checklists & the New → Closed ticket lifecycle
 │   ├── monitoring.py            # AP telemetry generator, fault simulation, diagnostics & remediation
 │   ├── reporting.py             # Role overview, SLA/MTTR analytics, audit trail & cron webhook
 │   ├── seed.py                  # Idempotent demo data seeder & MYT timestamp normalizer
@@ -146,7 +148,7 @@ netcare-lab/
 │   │   └── App.css              # Enterprise data tables, cards, modals & responsive breakpoints
 │   ├── tailwind.config.js       # Tailwind CSS design tokens & dark-mode class configuration
 │   └── package.json             # Build, dev server, strict TypeScript & Prettier scripts
-├── tests/                       # 57 Automated Pytest Suites (API, RBAC, Simulation & AST Architecture)
+├── tests/                       # 74 automated Pytest tests (API, RBAC, workflow, simulation & AST architecture)
 └── .github/workflows/ci.yml     # GitHub Actions CI Pipeline (Backend Python 3.12 + Frontend Node 24)
 ```
 
@@ -221,7 +223,7 @@ To wipe and re-seed the demonstration database back to a pristine baseline befor
 cd backend
 .venv/bin/python reset_demo.py --confirm RESET-ATLAS-DEMO
 ```
-To run the full **57-test automated backend suite** (uses in-memory `mongomock-motor`, requiring zero live MongoDB connection) and **frontend type/build checks**:
+To run the full **74-test automated backend suite** (uses in-memory `mongomock-motor`, requiring zero live MongoDB connection) and **frontend type/build checks**:
 ```bash
 # Backend tests & linters (from project root)
 backend/.venv/bin/pip install -r backend/requirements-dev.txt
@@ -241,9 +243,9 @@ The database is pre-seeded with ready-to-use demonstration accounts across all 3
 | Role Tier | Email Address | Password | Staff Name | Key Modules & Routes to Evaluate |
 | :--- | :--- | :--- | :--- | :--- |
 | **Administrator** | `admin@apu.edu.my` | `AtlasDemo2026` | Alex Morgan | `/`, `/assets`, `/locations`, `/users`, `/shifts`, `/reports`, `/audit` |
-| **Network Engineer** | `engineer@apu.edu.my` | `AtlasDemo2026` | Daniel Reyes | `/`, `/monitoring` *(Fault Simulation & Diagnostics)*, `/tickets` *(Tier 2 Queue)* |
-| **IT Assistant** | `assistant@apu.edu.my` | `AtlasDemo2026` | Jamie Santos | `/`, `/shifts` *(Acknowledge & Handover)*, `/checklists` *(2D Lab Map & Inspections)* |
-| **Network Engineer 2** | `sofia@apu.edu.my` | `AtlasDemo2026` | Sofia Cruz | *(Test multi-engineer Tier 2 ticket triage & concurrent remediation)* |
+| **Network Engineer** | `engineer@apu.edu.my` | `AtlasDemo2026` | Daniel Reyes | `/`, `/tickets` *(My Tickets: start & resolve)*, `/monitoring` *(Diagnostics & Remediation)* |
+| **IT Assistant** | `assistant@apu.edu.my` | `AtlasDemo2026` | Jamie Santos | `/` *(My Activity)*, `/shifts` *(Start & End Shift)*, `/checklists` *(PC Inspections)* |
+| **Network Engineer 2** | `sofia@apu.edu.my` | `AtlasDemo2026` | Sofia Cruz | *(Second engineer: test assigning and reassigning tickets)* |
 | **IT Assistant 2** | `mika@apu.edu.my` | `AtlasDemo2026` | Mika Flores | *(Test multi-assistant shift scheduling, overlap guards & lab handovers)* |
 | **Owner Admin** | `owner@apu.edu.my` | `OwnerSecure2026!` | Campus Owner | *(Protected root administrator configured via `ADMIN_EMAIL` / `ADMIN_PASSWORD`)* |
 
@@ -260,11 +262,12 @@ Each of the 28 campus access points is modeled using zone-specific baseline prof
 - **Offline (`outage`)**: Confirmed hardware or PoE link loss (`0` clients, `0.0 Mbps` throughput, `null` RTT).
 - **Feed Interrupted (`stale`)**: Triggered by `feed` interruption, `flapping` microbursts, or telemetry silence exceeding **20 minutes (`1,200s`)**—honestly distinguishing unmonitored telemetry daemons from confirmed hardware outages.
 
-### 2. Automated Tier 1 / Tier 2 Fault Routing & Deduplication
-When an IT Assistant fails any item on a 5-point workstation checklist or an operator reports an incident, the engine computes a composite deduplication key (`active_key = "<asset_id>:<category>"`):
-- If an unresolved ticket already exists for that asset and fault category, the report appends a timestamped corroboration event to the existing ticket rather than cluttering the queue with duplicates.
-- **Tier 1 (Lab Support)**: Workstation hardware faults (*Power & Boot*, *Display*, *Keyboard & Mouse*, *OS & Software*).
-- **Tier 2 (NOC Engineering)**: All `AP-*` access point anomalies and workstation *Network Connectivity* failures are automatically escalated to **Tier 2** and elevated from `medium` to `high` priority.
+### 2. Fault Reporting, Dispatch & Verification
+When an IT Assistant fails any of the five checks on a PC, an administrator logs a fault, or a simulated access-point fault reports itself, the fault becomes a **New** ticket in the administrator's queue. Nothing is assigned automatically:
+- **One open ticket per device** (`active_key = <asset_id>`): a second report on the same device is added to its open ticket instead of creating a duplicate.
+- **The administrator dispatches**: picks the Network Engineer and the priority, which sets the due time (High 4h · Medium 24h · Low 72h from the report).
+- **The engineer fixes** only tickets assigned to them: *Start Work*, then *Mark Resolved* with what was done.
+- **The administrator verifies**: *Confirm Fix & Close*, or *Reopen* with the reason (back to the same engineer). A fault found again on a resolved ticket reopens it automatically.
 
 ---
 
@@ -273,7 +276,7 @@ When an IT Assistant fails any item on a 5-point workstation checklist or an ope
 This capstone project demonstrates core university software engineering and network operations competencies:
 1. **Full-Stack Asynchronous Web Engineering**: End-to-end integration of an async Python/FastAPI REST service with a strictly typed React 19 + TypeScript single-page application.
 2. **Database Modeling, Indexing & Concurrency Control**: Designing compound unique, partial-filter, and TTL indexes alongside distributed MongoDB lease locks to guarantee data integrity under concurrent writes.
-3. **Clean Software Architecture & Automated Verification**: Enforcing unidirectional domain module boundaries via AST static analysis, backed by 57 automated `pytest` tests and GitHub Actions CI.
+3. **Clean Software Architecture & Automated Verification**: Enforcing unidirectional domain module boundaries via AST static analysis, backed by 74 automated `pytest` tests and GitHub Actions CI.
 4. **Web Security & Defensive API Design**: Implementing `HttpOnly` JWT cookie authentication, `bcrypt` hashing, sliding-window rate limiting, strict CORS/`Origin` verification, anti-CSRF headers, and 3-tier RBAC.
 5. **Operational Observability & UX Design**: Translating complex NOC telemetry, 2D physical lab readiness maps, and SLA compliance metrics into an accessible, mobile-responsive Dark/Light interface with instant CSV and printable PDF exports.
 

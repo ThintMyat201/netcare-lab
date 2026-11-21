@@ -28,11 +28,9 @@ import {
 import { TrafficChart, APTable, Simulation } from '../components/Telemetry';
 import { useAuth } from '../context';
 import { api, time, errorText } from '../lib/api';
+import { TICKET_LABEL } from '../lib/flow';
 import {
-  saveLocalTicket,
-  mergeTickets,
   restoreDevice,
-  enrichTicket,
   isMonitoringSimActive,
   setMonitoringSimActive,
   getSharedFleetAps,
@@ -101,16 +99,13 @@ export default function Monitoring() {
 
   const activeTicketsByAsset = useMemo(() => {
     const map: Record<string, any> = {};
-    const merged = mergeTickets(ticketsData.data);
-    for (const t of merged) {
-      if (t.asset_id && t.status !== 'resolved') {
-        map[t.asset_id] = t;
-      }
-      if (t.asset_tag && t.status !== 'resolved') {
-        map[t.asset_tag] = t;
-      }
+    // One open ticket per device (backend/core.py): the AP's ticket, until an administrator closes it.
+    for (const t of ticketsData.data || []) {
+      if (t.status === 'closed') continue;
+      if (t.asset_id) map[t.asset_id] = t;
+      if (t.asset_tag) map[t.asset_tag] = t;
     }
-    if (createdTicket?.asset_id && createdTicket.status !== 'resolved') {
+    if (createdTicket?.asset_id && createdTicket.status !== 'closed') {
       map[createdTicket.asset_id] = createdTicket;
     }
     return map;
@@ -238,7 +233,7 @@ export default function Monitoring() {
       // The engineer still closes the ticket with resolution notes; remediation does not resolve it silently.
       setRemediationNote(
         (res.data?.action_label || 'Remediation completed. Device restored to Online.') +
-          (linkedTicket ? ` Resolve ${linkedTicket.number} with your notes from My Assigned Tickets.` : ''),
+          (linkedTicket ? ` Now resolve ${linkedTicket.number} in My Tickets with what you did.` : ''),
       );
       restoreDevice(ap.id);
       const idx = Math.max(
@@ -403,16 +398,15 @@ export default function Monitoring() {
     setCreatingTicket(true);
     setLocalError('');
     try {
-      const r = await api.post('/incidents', {
+      const r = await api.post('/tickets', {
         asset_id: targetAp.id,
         category: 'network',
         title: ticketForm.title,
-        description: ticketForm.description || `Infrastructure telemetry escalation for ${targetAp.tag}`,
+        description: ticketForm.description || `Network monitoring alert on ${targetAp.tag} (${targetAp.status}).`,
         priority: ticketForm.priority,
       });
-      const enriched = enrichTicket(r.data);
-      saveLocalTicket(enriched);
-      setCreatedTicket(enriched);
+      setCreatedTicket(r.data);
+      window.dispatchEvent(new Event('atlas-workflow-updated'));
       setWorkflowVersion(v => v + 1);
       ticketsData.load();
     } catch (e) {
@@ -596,8 +590,8 @@ export default function Monitoring() {
         <div className="success-box" data-testid="ap-ticket-created-banner">
           <CheckCheck size={17} />
           <span>
-            Infrastructure ticket <strong>{createdTicket.number}</strong> created for{' '}
-            <strong>{createdTicket.asset_tag}</strong> (Routed to Network Engineer).
+            Ticket <strong>{createdTicket.number}</strong> logged for <strong>{createdTicket.asset_tag}</strong>. Assign
+            an engineer to it in Incident Tickets.
           </span>
           <Link className="inline-link" to={`/tickets?ticket=${createdTicket.id}`}>
             View Ticket <ArrowUpRight size={14} />
@@ -943,7 +937,8 @@ export default function Monitoring() {
                           {linkedTicket.title || (isFaulted ? 'Congested / Offline' : 'Active')})
                         </span>
                         <span className="text-[11px] text-slate-500">
-                          Tier 2 Network Escalation · {linkedTicket.status}
+                          {TICKET_LABEL[linkedTicket.status as keyof typeof TICKET_LABEL] || linkedTicket.status}
+                          {linkedTicket.assigned_name ? ` · ${linkedTicket.assigned_name}` : ' · not assigned yet'}
                         </span>
                       </div>
                       <Button
@@ -961,14 +956,18 @@ export default function Monitoring() {
                     </div>
                   ) : !isFaulted || ap.status === 'online' ? (
                     <div className="text-xs text-slate-400 py-1">No active incident tickets for this access point.</div>
-                  ) : user.role !== 'assistant' ? (
+                  ) : user.role === 'engineer' ? (
+                    <div className="text-xs text-slate-400 py-1">
+                      No ticket yet. An administrator logs tickets and assigns them to an engineer.
+                    </div>
+                  ) : user.role === 'admin' ? (
                     <form
                       onSubmit={submitNetworkTicket}
                       className="flex flex-col gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800/60"
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                          Escalate Issue to NOC (Tier 2)
+                          Log a ticket for this access point
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -1014,7 +1013,7 @@ export default function Monitoring() {
                           size="sm"
                         >
                           <Send size={13} />
-                          {creatingTicket ? 'Creating Ticket…' : 'Create Network Ticket'}
+                          {creatingTicket ? 'Creating Ticket…' : 'Create Ticket'}
                         </Button>
                       </div>
                     </form>

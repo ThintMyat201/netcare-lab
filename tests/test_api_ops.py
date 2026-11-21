@@ -54,7 +54,7 @@ def test_profile_password_change(client, login):
 
 def test_ticket_detail_and_troubleshooting_notes(client, login):
     login(ENGINEER)
-    # Seeded INC-1001 is an unassigned Tier 2 ticket: not in Daniel's queue until an administrator assigns it.
+    # Seeded INC-1001 is New (unassigned): not in Daniel's queue until an administrator assigns it.
     assert client.get("/api/tickets/ticket-seed-0").status_code == 404
     assert client.post("/api/tickets/ticket-seed-0/comment", json={"comment": "Peeking"}).status_code == 404
     login(ADMIN)
@@ -63,7 +63,7 @@ def test_ticket_detail_and_troubleshooting_notes(client, login):
     assert client.get("/api/tickets/ticket-seed-0").json()["number"] == "INC-1001"
     assert client.get("/api/tickets/missing").status_code == 404
     noted = client.post("/api/tickets/ticket-seed-0/comment", json={"comment": "Reseated the cable"}).json()
-    assert noted["events"][-1]["action"] == "Troubleshooting note added"
+    assert noted["events"][-1]["action"] == "Note added"
 
 
 # Monitoring tools
@@ -116,9 +116,37 @@ def test_startup_seeds_runs_a_tick_and_answers_health(mock_db):
     run(mock_db.users.update_one({"id": "asst-5"}, {"$set": {"email": "kai@atlas.demo"}}))
     with TestClient(app, base_url="https://testserver") as client:
         assert client.get("/api/health").json()["status"] == "ok"
-    # The seed migrates old demo addresses, and the startup tick creates reminders.
+    # The seed migrates old demo addresses, and the startup tick keeps the demo shifts in place.
     assert run(mock_db.users.find_one({"id": "asst-5"}))["email"] == "kai@apu.edu.my"
-    assert run(mock_db.reminders.count_documents({})) > 0
+    assert run(mock_db.shifts.count_documents({"id": {"$in": ["shift-seed-0", "shift-seed-1", "shift-seed-2"]}})) == 3
+
+
+def test_older_demo_databases_move_to_the_new_workflow(mock_db):
+    import seed
+
+    run(mock_db.meta.delete_one({"key": "workflow_v2"}))
+    run(mock_db.shifts.update_one({"id": "shift-seed-0"}, {"$set": {"acknowledged_at": "2026-11-20T08:01:00+08:00"}}))
+    old = {"asset_tag": "PC-X", "lab_name": "Computing Lab A", "category": "power", "priority": "medium"}
+    run(
+        mock_db.tickets.insert_many(
+            [
+                {**old, "id": "old-open", "asset_id": "pc-30", "status": "open", "assigned_to": None},
+                {**old, "id": "old-taken", "asset_id": "pc-29", "status": "open", "assigned_to": "eng-2"},
+                {**old, "id": "old-done", "asset_id": "pc-28", "status": "resolved", "assigned_to": "eng-2"},
+            ]
+        )
+    )
+    for t in ("old-open", "old-taken", "old-done"):
+        run(mock_db.tickets.update_one({"id": t}, {"$set": {"created_at": "2026-11-20T09:00:00+08:00"}}))
+    run(mock_db.reminders.insert_one({"shift_id": "shift-seed-0"}))
+    run(seed._migrate_workflow_v2())
+
+    statuses = {t["id"]: t["status"] for t in run(mock_db.tickets.find({"id": {"$regex": "^old-"}}).to_list(None))}
+    assert statuses == {"old-open": "new", "old-taken": "assigned", "old-done": "closed"}
+    shift = run(mock_db.shifts.find_one({"id": "shift-seed-0"}))
+    assert shift["started_at"] == "2026-11-20T08:01:00+08:00" and "acknowledged_at" not in shift
+    assert run(mock_db.reminders.count_documents({})) == 0
+    assert run(mock_db.tickets.find_one({"id": "old-open"}))["active_key"] == "pc-30"
 
 
 def test_reset_refuses_a_database_without_the_demo_suffix(mock_db, monkeypatch):

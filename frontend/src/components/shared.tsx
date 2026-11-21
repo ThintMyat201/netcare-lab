@@ -37,28 +37,28 @@ export const Button = ({ children, id, variant = 'secondary', className = '', ..
   </ShadButton>
 );
 const STATUS_LABELS: Record<string, string> = {
+  // Access points
   online: 'Online',
   congested: 'Congested',
   offline: 'Offline',
   stale: 'Feed Interrupted',
-  open: 'Open',
+  // Tickets (lib/flow.ts → TICKET_LABEL)
+  new: 'New',
+  assigned: 'Assigned',
   in_progress: 'In Progress',
-  on_duty: 'On Duty / In Progress',
-  completed: 'Shift Completed',
-  pending_ack: 'Pending Acknowledgement',
   resolved: 'Resolved',
+  closed: 'Closed',
+  // Shifts (lib/flow.ts → SHIFT_LABEL)
+  scheduled: 'Scheduled',
+  on_duty: 'On Duty',
+  completed: 'Completed',
+  missed: 'Missed',
+  cancelled: 'Cancelled',
+  // Accounts and assets
   active: 'Active',
   inactive: 'Deactivated',
   archived: 'Archived',
-  acknowledged: 'On Duty / In Progress',
-  missed: 'Pending Acknowledgement',
-  pending: 'Pending Acknowledgement',
-  upcoming: 'Upcoming',
-  // Shift duty states (lib/duty.ts)
-  awaiting_ack: 'Awaiting Acknowledgement',
-  accepted: 'Acknowledged',
-  handover_due: 'Handover Due',
-  cancelled: 'Cancelled',
+  // Priorities
   high: 'High Priority',
   medium: 'Medium Priority',
   low: 'Low Priority',
@@ -170,7 +170,7 @@ export function useData<T>(path: string) {
     setData(null);
     load();
   }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
-  return { data, error, busy, load };
+  return { data, error, busy, load, setData };
 }
 export const SectionHead = ({ title, sub, children }: { title: string; sub?: ReactNode; children?: ReactNode }) => (
   <div className="section-head">

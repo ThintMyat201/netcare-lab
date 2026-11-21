@@ -31,15 +31,10 @@ import { Button, Logo, Modal } from './shared';
 import { UserProfileModal } from './UserProfileModal';
 import { useAuth } from '../context';
 import { api, roleLabel } from '../lib/api';
-import { Shift } from '../lib/types';
+import { Overview, Shift } from '../lib/types';
 import logoNewApu from '../assets/logo_new_apu.jpg';
-import {
-  isMonitoringSimActive,
-  setMonitoringSimActive,
-  getAssistantUnacknowledgedShifts,
-  getSharedFleetAps,
-  mergeTickets,
-} from '../lib/workflow';
+import { isMonitoringSimActive, setMonitoringSimActive, getSharedFleetAps } from '../lib/workflow';
+import { shiftWhen } from '../lib/flow';
 
 const QUICK_JUMP_ITEMS = [
   {
@@ -61,14 +56,16 @@ const QUICK_JUMP_ITEMS = [
     roles: ['admin', 'engineer'],
   },
   {
-    label: 'Equipment Checklists · Workstation Inspections',
+    label: 'Equipment Checklist · PC Inspections',
     type: 'Operations',
     to: '/checklists',
     roles: ['admin', 'assistant'],
   },
   { label: 'Incident Tickets', type: 'Operations', to: '/tickets', roles: ['admin', 'engineer'] },
+  { label: 'New fault reports to assign', type: 'Operations', to: '/tickets?tab=new', roles: ['admin'] },
+  { label: 'Fixes to verify', type: 'Operations', to: '/tickets?tab=resolved', roles: ['admin'] },
   { label: 'Campus Locations & Room Codes', type: 'Administration', to: '/locations', roles: ['admin'] },
-  { label: 'Shift Handover & Compliance', type: 'Operations', to: '/shifts', roles: ['admin', 'assistant'] },
+  { label: 'Shift Schedule', type: 'Operations', to: '/shifts', roles: ['admin', 'assistant'] },
   { label: 'Operational SLA Reports & CSV Export', type: 'Administration', to: '/reports', roles: ['admin'] },
 ];
 
@@ -82,8 +79,8 @@ const getNavigation = (role: string): NavGroup[] => {
         label: 'OPERATIONS',
         items: [
           ['/', 'My Activity', ScrollText],
-          ['/shifts', 'Shift Schedule', CalendarDays],
-          ['/checklists', 'Equipment Checklists', ClipboardCheck],
+          ['/shifts', 'My Shifts', CalendarDays],
+          ['/checklists', 'Equipment Checklist', ClipboardCheck],
         ],
       },
     ];
@@ -94,8 +91,8 @@ const getNavigation = (role: string): NavGroup[] => {
         label: 'OPERATIONS',
         items: [
           ['/', 'Dashboard', LayoutDashboard],
+          ['/tickets', 'My Tickets', Tickets],
           ['/monitoring', 'Network Monitoring', Radio],
-          ['/tickets', 'Incident Tickets', Tickets],
         ],
       },
     ];
@@ -105,10 +102,10 @@ const getNavigation = (role: string): NavGroup[] => {
       label: 'OPERATIONS',
       items: [
         ['/', 'Dashboard', LayoutDashboard],
-        ['/monitoring', 'Network Monitoring', Radio],
         ['/shifts', 'Shift Schedule', CalendarDays],
-        ['/checklists', 'Equipment Checklists', ClipboardCheck],
+        ['/checklists', 'Equipment Checklist', ClipboardCheck],
         ['/tickets', 'Incident Tickets', Tickets],
+        ['/monitoring', 'Network Monitoring', Radio],
       ],
     },
     {
@@ -145,16 +142,22 @@ export const Layout = ({ children }: { children: ReactNode }) => {
   }, []);
 
   const isAssistant = user?.role === 'assistant';
-  // Reminders come from the real roster, refreshed whenever a workflow action happens and once a minute.
+  const isAdmin = user?.role === 'admin';
+  // The bell follows the real workflow: refreshed whenever a workflow action happens, and once a minute.
   const [myShifts, setMyShifts] = useState<Shift[] | null>(null);
+  const [queue, setQueue] = useState<Overview['tickets'] | null>(null);
   useEffect(() => {
-    if (!isAssistant) return;
     let live = true;
     const load = () =>
-      api
-        .get<Shift[]>('/shifts')
-        .then(r => live && setMyShifts(r.data))
-        .catch(() => undefined);
+      isAssistant
+        ? api
+            .get<Shift[]>('/shifts')
+            .then(r => live && setMyShifts(r.data))
+            .catch(() => undefined)
+        : api
+            .get<Overview>('/overview')
+            .then(r => live && setQueue(r.data.tickets))
+            .catch(() => undefined);
     load();
     const timer = window.setInterval(load, 60000);
     return () => {
@@ -162,7 +165,26 @@ export const Layout = ({ children }: { children: ReactNode }) => {
       window.clearInterval(timer);
     };
   }, [isAssistant, version]);
-  const assistantUnackShifts = useMemo(() => getAssistantUnacknowledgedShifts(user, myShifts), [user, myShifts]);
+
+  // Assistants: a shift that is ready to start, or one still running past its end time.
+  const shiftAlerts = useMemo(
+    () => (myShifts || []).filter(s => s.can_start || (s.state === 'on_duty' && s.overdue)),
+    [myShifts],
+  );
+  // Administrators: reports to assign and fixes to verify. Engineers: tickets assigned to them, not started.
+  const todo = queue
+    ? isAdmin
+      ? [
+          { count: queue.new, label: 'new fault report(s) to assign', to: '/tickets?tab=new' },
+          { count: queue.resolved, label: 'fix(es) to verify', to: '/tickets?tab=resolved' },
+          { count: queue.overdue, label: 'ticket(s) past their due time', to: '/tickets?tab=open' },
+        ]
+      : [
+          { count: queue.assigned, label: 'ticket(s) assigned to you to start', to: '/tickets?tab=todo' },
+          { count: queue.overdue, label: 'ticket(s) past their due time', to: '/tickets?tab=todo' },
+        ]
+    : [];
+  const todoCount = todo.reduce((n, t) => n + (t.label.includes('due time') ? 0 : t.count), 0);
 
   const liveFleetAps = useMemo(() => {
     return getSharedFleetAps();
@@ -172,11 +194,7 @@ export const Layout = ({ children }: { children: ReactNode }) => {
     return liveFleetAps.filter(a => a.status !== 'online');
   }, [liveFleetAps]);
 
-  const activeTickets = useMemo(() => {
-    return mergeTickets([]).filter(t => t.status !== 'resolved');
-  }, [version, simAnomalyActive]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const hasAlertActive = isAssistant ? assistantUnackShifts.length > 0 : activeApAnomalies.length > 0;
+  const hasAlertActive = isAssistant ? shiftAlerts.length > 0 : todoCount > 0 || activeApAnomalies.length > 0;
   const shouldShake = !isAssistant && activeApAnomalies.length > 0;
 
   useEffect(() => {
@@ -369,19 +387,17 @@ export const Layout = ({ children }: { children: ReactNode }) => {
                 data-testid="notification-bell"
                 title={
                   isAssistant
-                    ? assistantUnackShifts.length
-                      ? `${assistantUnackShifts.length} Shift Reminder${assistantUnackShifts.length > 1 ? 's' : ''} (Click to view)`
-                      : 'Shift Reminders'
-                    : activeApAnomalies.length > 0
-                      ? `Active Fleet Alerts: ${activeApAnomalies.length} Anomalies Detected (Click to view)`
-                      : 'System Alerts'
+                    ? shiftAlerts.length
+                      ? 'Your shift needs you (click to view)'
+                      : 'Shift reminders'
+                    : todoCount
+                      ? `${todoCount} item(s) waiting for you (click to view)`
+                      : 'Notifications'
                 }
                 aria-label={
                   isAssistant
-                    ? `${assistantUnackShifts.length} Shift Reminders`
-                    : activeApAnomalies.length > 0
-                      ? `Active Fleet Alerts: ${activeApAnomalies.length} Anomalies Detected`
-                      : 'System Alerts'
+                    ? `${shiftAlerts.length} shift reminders`
+                    : `${todoCount} items waiting, ${activeApAnomalies.length} network alerts`
                 }
                 aria-expanded={bellOpen}
                 onClick={() => setBellOpen(v => !v)}
@@ -395,8 +411,10 @@ export const Layout = ({ children }: { children: ReactNode }) => {
                     <span className="bell-badge-dot" />
                     <span className="bell-badge-text">
                       {isAssistant
-                        ? `${assistantUnackShifts.length} SHIFT${assistantUnackShifts.length > 1 ? 'S' : ''} DUE`
-                        : `${activeApAnomalies.length} FAULTS`}
+                        ? `${shiftAlerts.length} SHIFT${shiftAlerts.length > 1 ? 'S' : ''}`
+                        : todoCount
+                          ? `${todoCount} TO DO`
+                          : `${activeApAnomalies.length} FAULTS`}
                     </span>
                   </span>
                 ) : (
@@ -417,55 +435,46 @@ export const Layout = ({ children }: { children: ReactNode }) => {
                       <div className="notification-header">
                         <div className="notification-header-title">
                           <Bell size={15} />
-                          <strong>Shift Schedule Reminders</strong>
+                          <strong>Shift Reminders</strong>
                         </div>
-                        <span
-                          className={`notification-status-badge ${assistantUnackShifts.length ? 'alert' : 'nominal'}`}
-                        >
-                          {assistantUnackShifts.length
-                            ? `${assistantUnackShifts.length} Shift${assistantUnackShifts.length > 1 ? 's' : ''} Pending Ack`
-                            : 'All Shifts Acknowledged'}
+                        <span className={`notification-status-badge ${shiftAlerts.length ? 'alert' : 'nominal'}`}>
+                          {shiftAlerts.length ? 'Action needed' : 'Nothing due'}
                         </span>
                       </div>
 
-                      {assistantUnackShifts.length ? (
+                      {shiftAlerts.length ? (
                         <>
-                          <div className="notification-summary-chips">
-                            <span className="chip congested">
-                              <CalendarDays size={12} /> {assistantUnackShifts.length} Pending Acknowledgement
-                            </span>
-                          </div>
-
                           <div className="notification-items-list">
-                            {assistantUnackShifts.map(s => (
+                            {shiftAlerts.map(s => (
                               <div className="notification-item congested" key={s.id}>
                                 <div className="notif-item-head">
                                   <span className="notif-tag">{s.lab_name}</span>
-                                  <span className="notif-badge congested">Pending Ack</span>
+                                  <span className="notif-badge congested">
+                                    {s.state === 'on_duty' ? 'Past end time' : 'Ready to start'}
+                                  </span>
                                 </div>
                                 <div className="notif-item-body">
-                                  <span>{s.shift_window}</span>
+                                  <span>{shiftWhen(s)}</span>
                                   <Link to="/shifts" onClick={() => setBellOpen(false)} className="notif-link">
-                                    Acknowledge Shift <ArrowUpRight size={12} />
+                                    {s.state === 'on_duty' ? 'End Shift' : 'Start Shift'} <ArrowUpRight size={12} />
                                   </Link>
                                 </div>
                               </div>
                             ))}
                           </div>
-
                           <div className="notification-footer">
                             <Link to="/shifts" className="notif-footer-link" onClick={() => setBellOpen(false)}>
-                              Open Shift Schedule <ArrowUpRight size={13} />
+                              Open My Shifts <ArrowUpRight size={13} />
                             </Link>
                           </div>
                         </>
                       ) : (
                         <div className="notification-empty">
                           <CheckCircle2 size={26} className="text-green" />
-                          <strong>All Shifts Acknowledged</strong>
-                          <p>You have acknowledged your active shift. Ready for equipment inspections.</p>
-                          <Link to="/checklists" className="notif-link-center" onClick={() => setBellOpen(false)}>
-                            Go to Equipment Checklists <ArrowUpRight size={13} />
+                          <strong>Nothing due right now</strong>
+                          <p>When a shift of yours is ready to start, it appears here.</p>
+                          <Link to="/shifts" className="notif-link-center" onClick={() => setBellOpen(false)}>
+                            Open My Shifts <ArrowUpRight size={13} />
                           </Link>
                         </div>
                       )}
@@ -475,6 +484,37 @@ export const Layout = ({ children }: { children: ReactNode }) => {
                       <div className="notification-header">
                         <div className="notification-header-title">
                           <Bell size={15} />
+                          <strong>Waiting for you</strong>
+                        </div>
+                        <span className={`notification-status-badge ${todoCount ? 'alert' : 'nominal'}`}>
+                          {todoCount ? `${todoCount} to do` : 'All clear'}
+                        </span>
+                      </div>
+                      <div className="notification-items-list" data-testid="bell-todo">
+                        {todo.filter(t => t.count > 0).length ? (
+                          todo
+                            .filter(t => t.count > 0)
+                            .map(t => (
+                              <Link
+                                key={t.label}
+                                to={t.to}
+                                onClick={() => setBellOpen(false)}
+                                className="notification-item congested notif-link"
+                              >
+                                <strong>{t.count}</strong>&nbsp;{t.label} <ArrowUpRight size={12} />
+                              </Link>
+                            ))
+                        ) : (
+                          <p className="px-3 py-2 text-xs text-slate-500">
+                            {isAdmin
+                              ? 'No reports to assign and no fixes to verify.'
+                              : 'No new tickets assigned to you.'}
+                          </p>
+                        )}
+                      </div>
+                      <div className="notification-header">
+                        <div className="notification-header-title">
+                          <Radio size={15} />
                           <strong>Fleet Alerts &amp; Telemetry</strong>
                         </div>
                         {activeApAnomalies.length > 0 ? (
@@ -511,7 +551,6 @@ export const Layout = ({ children }: { children: ReactNode }) => {
                                 : isOffline
                                   ? 'Offline'
                                   : 'Feed Interrupted';
-                              const simTicket = activeTickets.find(t => t.asset_id === ap.id || t.asset_tag === ap.tag);
 
                               return (
                                 <div key={ap.id} className={`notification-item ${badgeClass}`}>
@@ -527,19 +566,13 @@ export const Layout = ({ children }: { children: ReactNode }) => {
                                         : isOffline
                                           ? 'Hardware / PoE link outage detected'
                                           : 'Telemetry daemon timeout / interrupted'}
-                                      {simTicket ? (
-                                        <>
-                                          {' '}
-                                          · Linked to <strong>{simTicket.number}</strong>
-                                        </>
-                                      ) : null}
                                     </span>
                                     <Link
-                                      to={simTicket ? `/tickets?ticket=${simTicket.id}` : `/monitoring?ap=${ap.id}`}
+                                      to={`/monitoring?ap=${ap.id}`}
                                       onClick={() => setBellOpen(false)}
                                       className="notif-link"
                                     >
-                                      {simTicket ? 'View Ticket' : 'Investigate'} <ArrowUpRight size={12} />
+                                      Investigate <ArrowUpRight size={12} />
                                     </Link>
                                   </div>
                                 </div>

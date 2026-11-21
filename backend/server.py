@@ -10,7 +10,7 @@ from seed import seed
 from auth import router as auth_router
 from inventory import router as inventory_router
 from team import router as team_router
-from roster import router as roster_router, make_reminders, normalize_campus_shifts
+from roster import router as roster_router, keep_demo_shifts_current
 from tickets import router as tickets_router
 from monitoring import router as monitoring_router, generate_sample, sync_alerts, ensure_telemetry_history
 from reporting import router as reporting_router
@@ -25,10 +25,9 @@ async def maintenance_tick(tick):
     """All background writes live here so that GET endpoints stay read-only."""
     if tick % HISTORY_EVERY_TICKS == 0:
         await ensure_telemetry_history()
-        await normalize_campus_shifts()
+    await keep_demo_shifts_current()
     await generate_sample(overwrite=True)
     await sync_alerts()
-    await make_reminders()
 
 
 async def maintenance_loop():
