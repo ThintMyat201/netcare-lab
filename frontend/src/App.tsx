@@ -16,6 +16,7 @@ import Locations from './pages/Locations';
 import { Reports } from './pages/Reports';
 import { Audit } from './pages/Audit';
 import { Alerts } from './pages/Alerts';
+import { MyActivity } from './pages/MyActivity';
 import './App.css';
 const Protected = () => {
   const { user, ready } = useAuth();
@@ -39,13 +40,14 @@ const Protected = () => {
   return (
     <Layout>
       <Routes>
-        <Route path="/" element={<Dashboard />} />
+        {/* IT Assistants land on their own Daily Activity Log instead of the campus dashboard. */}
+        <Route path="/" element={isAssistant ? <MyActivity /> : <Dashboard />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         {isAssistant ? (
           <>
             <Route path="/shifts" element={<Shifts />} />
             <Route path="/checklists" element={<Checklists />} />
-            {/* IT Assistants strictly focused on physical lab shifts & checklists: redirect unauthorized routes to / */}
+            {/* Assistants find and report faults; Network Engineers fix them, so there is no ticket queue here. */}
             <Route path="/tickets" element={<Navigate to="/" replace />} />
             <Route path="/monitoring" element={<Navigate to="/" replace />} />
             <Route path="/alerts" element={<Navigate to="/" replace />} />

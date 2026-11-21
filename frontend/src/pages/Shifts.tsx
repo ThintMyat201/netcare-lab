@@ -25,6 +25,22 @@ export default function Shifts() {
   const list = useData<Shift[]>('/shifts');
   const checklists = useData<Checklist[]>('/checklists');
   const assets = useData<Asset[]>('/assets');
+  // Shifts are inspection duty, so only labs with registered workstations can be assigned (the API enforces this).
+  const inspectableLabs = useMemo(() => {
+    const byLab = new Map<string, { id: string; label: string; count: number }>();
+    for (const a of assets.data || []) {
+      if (a.kind !== 'PC' || a.archived || !a.lab_id) continue;
+      const loc = findLocation(a.lab_name || a.lab_id);
+      const entry = byLab.get(a.lab_id) || {
+        id: a.lab_id,
+        label: loc?.code ? `${loc.code} · ${loc.name || a.lab_name}` : a.lab_name,
+        count: 0,
+      };
+      entry.count++;
+      byLab.set(a.lab_id, entry);
+    }
+    return Array.from(byLab.values()).sort((x, y) => x.label.localeCompare(y.label));
+  }, [assets.data]);
 
   const SESSION_WINDOWS: Record<string, { start: string; end: string }> = {
     morning: { start: '08:00', end: '12:00' },
@@ -79,6 +95,7 @@ export default function Shifts() {
     setError('');
     setForm(prev => ({
       ...prev,
+      lab_id: inspectableLabs.some(l => l.id === prev.lab_id) ? prev.lab_id : inspectableLabs[0]?.id || '',
       date: getTodayMytDateString(),
       session: 'morning',
     }));
@@ -131,10 +148,15 @@ export default function Shifts() {
     }
   };
 
-  const acknowledgeShift = (s: any) =>
+  const acknowledgeShift = (s: any, navigateToChecklist = true) =>
     runShiftAction(
       () => api.post(`/shifts/${s.id}/acknowledge`),
-      `Shift acknowledged for ${s.lab_name} (${s.shift_window}). You are now on duty and can inspect its workstations.`,
+      `Shift acknowledged for ${s.lab_name} (${s.shift_window}). Opening equipment checklist...`,
+      () => {
+        if (navigateToChecklist) {
+          navigate(`/checklists?lab=${s.lab_id}&new=1&shift=${s.id}`);
+        }
+      },
     );
 
   const cancelShift = (s: any) =>
@@ -305,7 +327,28 @@ export default function Shifts() {
                         </span>
                       </td>
                       <td className="px-5 py-4 text-right whitespace-nowrap text-xs" onClick={e => e.stopPropagation()}>
-                        <div className="flex items-center justify-end">
+                        <div className="flex items-center justify-end gap-2">
+                          {isAssistant && s.assistant_id === user.id && canAcknowledge(dutyState(s)) && (
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              className="text-xs py-1 px-2.5 h-7 whitespace-nowrap"
+                              disabled={busy}
+                              onClick={() => acknowledgeShift(s, true)}
+                            >
+                              <CheckCheck size={13} className="mr-1 inline" /> Acknowledge & Inspect
+                            </Button>
+                          )}
+                          {isAssistant && s.assistant_id === user.id && canInspect(dutyState(s)) && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="text-xs py-1 px-2.5 h-7 whitespace-nowrap"
+                              onClick={() => runLabInspection(s, progress)}
+                            >
+                              <ClipboardCheck size={13} className="mr-1 inline" /> Inspect Lab
+                            </Button>
+                          )}
                           <button
                             type="button"
                             className="action-btn-uniform"
@@ -513,10 +556,10 @@ export default function Shifts() {
                       disabled={busy}
                       onClick={() => {
                         setSelectedShift(null);
-                        acknowledgeShift(s);
+                        acknowledgeShift(s, true);
                       }}
                     >
-                      <CheckCheck size={14} className="mr-1" /> Acknowledge Shift
+                      <CheckCheck size={14} className="mr-1 inline" /> Acknowledge & Start Inspection
                     </Button>
                   )}
 
@@ -636,10 +679,12 @@ export default function Shifts() {
               value={form.lab_id}
               onChange={e => setForm({ ...form, lab_id: e.target.value })}
             >
-              <option value="lab-1">B-04-03 · Computing Lab A</option>
-              <option value="lab-2">B-04-04 · Computing Lab B</option>
-              <option value="lab-4">B-04-05 · Computing Lab C</option>
-              <option value="lab-3">Tech Lab 5-02 · Innovation Lab</option>
+              {inspectableLabs.length === 0 && <option value="">No lab has workstations registered</option>}
+              {inspectableLabs.map(l => (
+                <option key={l.id} value={l.id}>
+                  {l.label} · {l.count} workstations
+                </option>
+              ))}
             </Select>
           </Field>
 

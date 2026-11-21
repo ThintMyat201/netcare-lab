@@ -138,6 +138,12 @@ async def own_shift(id, user):
 async def add_shift(body: ShiftInput, user=Depends(current)):
     await authorize(user, 'shifts')
     lab = await get_lab(body.lab_id)
+    # A shift is lab inspection duty: a lab with no workstations would give the assistant nothing to inspect.
+    if not await db.assets.count_documents({'kind': 'PC', 'lab_id': lab['id'], 'archived': False}):
+        raise HTTPException(
+            422,
+            f'{lab["name"]} has no workstations registered. Add them in Hardware Inventory before assigning a shift.',
+        )
     assistant = await db.users.find_one(
         {'id': body.assistant_id, 'role': 'assistant', 'active': True}, {'_id': 0, 'password_hash': 0}
     )

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
@@ -44,15 +45,12 @@ class TicketAssignInput(Input):
 
 
 def ticket_scope(user):
-    """Who sees which tickets: administrators everything; everyone else their own queue.
-
-    Engineers see tickets assigned to them. Assistants see tickets assigned to them plus the ones they reported,
-    so a Tier 2 fault found during an inspection can still be followed (read-only).
-    """
+    """Who sees which tickets: administrators everything; engineers the tickets assigned to them;
+    assistants (read-only) the faults they reported, so an inspection's outcome can be followed."""
     if user.get('role') == 'admin':
         return {}
     if user.get('role') == 'assistant':
-        return {'$or': [{'assigned_to': user['id']}, {'reporter_ids': user['id']}, {'created_by': user['id']}]}
+        return {'$or': [{'reporter_ids': user['id']}, {'created_by': user['id']}]}
     return {'assigned_to': user['id']}
 
 
@@ -62,59 +60,86 @@ def checklist_scope(user):
 
 
 def ticket_role(ticket):
-    """Which role works a ticket: network / access-point faults are Tier 2 (engineers), device faults Tier 1."""
-    if ticket.get('assigned_role') in ('engineer', 'assistant'):
-        return ticket['assigned_role']
-    is_net = ticket.get('category') == 'network' or str(ticket.get('asset_tag', '')).startswith('AP-')
-    return 'engineer' if is_net else 'assistant'
+    """Every incident, Tier 1 (PC / device) or Tier 2 (network / AP), is fixed by a Network Engineer.
+
+    The tier still classifies the fault (and sets its default priority); it no longer changes who works it.
+    """
+    return 'engineer'
 
 
 async def on_duty_shift(assistant_id, lab_id):
-    """The assistant's shift for this lab that is currently on duty (core.duty_state), if any."""
+    """The assistant's shift for this lab that is currently on duty or acknowledged, if any."""
     candidates = await db.shifts.find(
-        {'assistant_id': assistant_id, 'lab_id': lab_id, 'cancelled': False, 'completed_at': None},
+        {
+            '$or': [
+                {'assistant_id': assistant_id},
+                {'assistant_name': {'$regex': f'^{re.escape(str(assistant_id))}$', '$options': 'i'}},
+            ],
+            'cancelled': False,
+            'completed_at': None,
+        },
         {'_id': 0},
-    ).to_list(50)
-    on_duty = sorted((s for s in candidates if duty_state(s) == 'on_duty'), key=lambda s: s['start'])
+    ).to_list(100)
+    user = await db.users.find_one({'id': assistant_id}, {'_id': 0})
+    if user and user.get('name'):
+        more = await db.shifts.find(
+            {
+                'assistant_name': {'$regex': f'^{re.escape(user["name"])}$', '$options': 'i'},
+                'cancelled': False,
+                'completed_at': None,
+            },
+            {'_id': 0},
+        ).to_list(100)
+        candidates.extend(more)
+
+    def norm(v):
+        v = str(v).lower()
+        if 'lab-4' in v or 'lab-c' in v or 'lab c' in v or 'b-04-05' in v:
+            return 'lab-4'
+        if 'lab-3' in v or 'innovation' in v or 'cisco' in v or 'tech lab 5-02' in v:
+            return 'lab-3'
+        if 'lab-2' in v or 'lab-b' in v or 'lab b' in v or 'b-04-04' in v:
+            return 'lab-2'
+        if 'lab-1' in v or 'lab-a' in v or 'lab a' in v or 'b-04-03' in v:
+            return 'lab-1'
+        return v
+
+    target_lab = norm(lab_id)
+    matched = [s for s in candidates if norm(s.get('lab_id')) == target_lab or norm(s.get('lab_name')) == target_lab]
+    on_duty = sorted(
+        (
+            s
+            for s in matched
+            if duty_state(s) in ('on_duty', 'accepted')
+            or s.get('acknowledged_at')
+            or s.get('status') == 'acknowledged'
+        ),
+        key=lambda s: s['start'],
+    )
     return on_duty[0] if on_duty else None
 
 
-async def route_assignee(role, asset, reporter):
-    """Automatic routing.
-
-    Tier 2 → the active Network Engineer with the fewest unresolved tickets (ties by name).
-    Tier 1 → the assistant who found it; otherwise whoever is on duty in that lab; otherwise unassigned.
-    """
-    if role == 'engineer':
-        engineers = await db.users.find({'role': 'engineer', 'active': True}, {'_id': 0, 'password_hash': 0}).to_list(
-            50
-        )
-        if not engineers:
-            return None, 'no active Network Engineer'
-        load = {
-            e['id']: await db.tickets.count_documents({'assigned_to': e['id'], 'status': {'$ne': 'resolved'}})
-            for e in engineers
-        }
-        pick = min(engineers, key=lambda e: (load[e['id']], e['name']))
-        return pick, f'fewest open tickets ({load[pick["id"]]})'
-    if reporter.get('role') == 'assistant':
-        return reporter, 'reported during their inspection'
-    candidates = await db.shifts.find(
-        {'lab_id': asset.get('lab_id'), 'cancelled': False, 'completed_at': None}, {'_id': 0}
-    ).to_list(50)
-    shift = next((c for c in sorted(candidates, key=lambda c: c['start']) if duty_state(c) == 'on_duty'), None)
-    if shift:
-        return {'id': shift['assistant_id'], 'name': shift['assistant_name']}, f'on duty in {asset.get("lab_name")}'
-    return None, 'no assistant on duty in this lab'
+async def route_assignee():
+    """Automatic routing: the active Network Engineer with the fewest unresolved tickets (ties by name).
+    With no active engineer the ticket waits, unassigned, for an administrator."""
+    engineers = await db.users.find({'role': 'engineer', 'active': True}, {'_id': 0, 'password_hash': 0}).to_list(50)
+    if not engineers:
+        return None, 'no active Network Engineer'
+    load = {
+        e['id']: await db.tickets.count_documents({'assigned_to': e['id'], 'status': {'$ne': 'resolved'}})
+        for e in engineers
+    }
+    pick = min(engineers, key=lambda e: (load[e['id']], e['name']))
+    return pick, f'fewest open tickets ({load[pick["id"]]})'
 
 
 async def open_ticket(asset, category, title, description, user, priority='medium'):
     key = f'{asset["id"]}:{category}'
     is_net = category == 'network' or asset.get('kind') == 'AP'
     tier = 'Tier 2 · Network / Connectivity' if is_net else 'Tier 1 · Hardware / Peripheral'
-    assigned_role = 'engineer' if is_net else 'assistant'
-    assignee, reason = await route_assignee(assigned_role, asset, user)
-    queue = 'Network Engineer (Tier 2)' if is_net else 'IT Assistant (Tier 1)'
+    assigned_role = 'engineer'
+    assignee, reason = await route_assignee()
+    queue = 'Network Engineer · Tier 2 network' if is_net else 'Network Engineer · Tier 1 device'
     events = [
         {'actor': user['name'], 'action': 'Ticket opened', 'timestamp': stamp()},
         {
@@ -284,8 +309,7 @@ async def progress(id: str, body: TicketPatch, user=Depends(current)):
     role = ticket_role(row)
     if user['role'] != role:
         await audit(user, 'Access denied', f'{row["number"]} belongs to the {role} queue')
-        queue = 'Network Engineers (Tier 2)' if role == 'engineer' else 'IT Assistants (Tier 1)'
-        raise HTTPException(403, f'This ticket is handled by {queue}.')
+        raise HTTPException(403, 'Tickets are fixed by Network Engineers.')
     if row.get('assigned_to') and row['assigned_to'] != user['id']:
         raise HTTPException(
             403,
@@ -352,7 +376,7 @@ async def add_ticket_comment(id: str, body: TicketCommentInput, user=Depends(cur
 
 @router.post('/tickets/{id}/assign', response_model=Document)
 async def assign_ticket(id: str, body: TicketAssignInput, user=Depends(current)):
-    """Administrators hand an incident to an active member of the role that works its tier."""
+    """Administrators hand an incident (any tier) to an active Network Engineer."""
     await authorize(user, 'assign')
     row = await db.tickets.find_one({'id': id}, {'_id': 0})
     if not row:
@@ -364,8 +388,7 @@ async def assign_ticket(id: str, body: TicketAssignInput, user=Depends(current))
         {'id': body.assignee_id, 'role': role, 'active': True}, {'_id': 0, 'password_hash': 0}
     )
     if not assignee:
-        who = 'Network Engineer (Tier 2)' if role == 'engineer' else 'IT Assistant (Tier 1)'
-        raise HTTPException(422, f'Choose an active {who} to assign this ticket to.')
+        raise HTTPException(422, 'Choose an active Network Engineer to assign this ticket to.')
     if row.get('assigned_to') == assignee['id']:
         return row
     previous = row.get('assigned_name') if row.get('assigned_to') else None

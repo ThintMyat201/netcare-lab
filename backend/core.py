@@ -48,11 +48,18 @@ def duty_state(shift, at=None):
         return 'cancelled'
     if shift.get('completed_at'):
         return 'completed'
-    start, end = datetime.fromisoformat(shift['start']), datetime.fromisoformat(shift['end'])
+    start = datetime.fromisoformat(shift['start'])
+    end = datetime.fromisoformat(shift['end'])
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=CAMPUS_TZ)
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=CAMPUS_TZ)
+    start = start.astimezone(CAMPUS_TZ)
+    end = end.astimezone(CAMPUS_TZ)
     day_start = at.astimezone(CAMPUS_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
     day_end = day_start + timedelta(days=1)
     today = start < day_end and end > day_start
-    if shift.get('acknowledged_at'):
+    if shift.get('acknowledged_at') or shift.get('status') == 'acknowledged':
         return 'on_duty' if today else ('handover_due' if end <= day_start else 'accepted')
     if end <= at:
         return 'missed'
@@ -133,10 +140,10 @@ def with_scope(u):
 PERMS = {
     # Administrators plan, oversee and assign; they do no hands-on work (no 'ack', 'tickets' or 'remediate').
     'admin': {'view', 'inventory', 'users', 'shifts', 'incident', 'assign', 'simulate', 'audit', 'reports'},
-    # Engineers work Tier 2 (network / AP) tickets and the network tools.
+    # Engineers fix every fault (Tier 1 PC/device and Tier 2 network/AP) and use the network tools.
     'engineer': {'view', 'incident', 'tickets', 'simulate', 'remediate'},
-    # Assistants work their shifts, inspect workstations and work Tier 1 (device) tickets.
-    'assistant': {'view', 'ack', 'checklist', 'incident', 'tickets'},
+    # Assistants work their shifts, inspect workstations and report faults; engineers fix them.
+    'assistant': {'view', 'ack', 'checklist', 'incident'},
     'scheduler': {'maintain'},
 }
 

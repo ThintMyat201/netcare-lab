@@ -64,6 +64,24 @@ async def audits(start: datetime | None = None, end: datetime | None = None, use
     return await db.audit.find(query, {'_id': 0}).sort('timestamp', -1).to_list(AUDIT_LIMIT)
 
 
+MY_ACTIVITY_LIMIT = 500
+
+
+@router.get('/audit/mine', response_model=list[Document])
+async def my_audit(start: datetime | None = None, end: datetime | None = None, user=Depends(current)):
+    """The signed-in user's own audit entries, newest first: a personal activity log for any role."""
+    await authorize(user, 'view')
+    if start and end and end <= start:
+        raise HTTPException(422, 'The end of the date range must be after its start.')
+    query: dict = {'actor_id': user['id']}
+    if start or end:
+        query['timestamp'] = {
+            **({'$gte': _campus_iso(start)} if start else {}),
+            **({'$lt': _campus_iso(end)} if end else {}),
+        }
+    return await db.audit.find(query, {'_id': 0}).sort('timestamp', -1).to_list(MY_ACTIVITY_LIMIT)
+
+
 def resolution_minutes(ticket):
     opened = datetime.fromisoformat(ticket['created_at'])
     closed = datetime.fromisoformat(ticket['resolved_at'])

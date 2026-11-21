@@ -522,7 +522,43 @@ async def ensure_campus_fleet():
         await _seed_ap_history(row)
 
 
+async def ensure_lab_workstations():
+    """Ensure standard workstations exist for all computing labs (CL-A, CL-B, CL-C, IL)."""
+    ts = stamp()
+    configs = [
+        ('lab-1', 'B-04-03', 'CL-A', 'Computing Lab A', 1),
+        ('lab-2', 'B-04-04', 'CL-B', 'Computing Lab B', 2),
+        ('lab-4', 'B-04-05', 'CL-C', 'Computing Lab C', 4),
+        ('lab-3', 'Tech Lab 5-02', 'IL', 'Cisco & Network Lab (Innovation Lab)', 3),
+    ]
+    for lab_id, room_code, code, lab_name, octet in configs:
+        for i in range(1, 11):
+            tag = f'PC-{code}-{i:02d}'
+            num = f'{i:02d}'
+            pc_id = f'pc-{code.lower()}-{num}'
+            if await db.assets.find_one({'$or': [{'id': pc_id}, {'tag': tag}]}, {'_id': 0}):
+                continue
+            row = {
+                'id': pc_id,
+                'tag': tag,
+                'name': f'Workstation {num}',
+                'kind': 'PC',
+                'lab_id': lab_id,
+                'lab_name': lab_name,
+                'ip': f'10.10.{octet}.{i + 10}',
+                'vlan': VLAN_BY_KIND['PC'],
+                'ip_assignment': 'dhcp',
+                'mac': generate_mac('PC', seed=pc_id),
+                'placement': f'{room_code} · Desk {num}',
+                'model': 'Dell OptiPlex 7010',
+                'archived': False,
+                'created_at': ts,
+            }
+            await db.assets.update_one({'tag': tag}, {'$setOnInsert': row}, upsert=True)
+
+
 async def ensure_campus_inventory():
     await ensure_locations()
     await ensure_campus_fleet()
+    await ensure_lab_workstations()
     await backfill_itam_fields()

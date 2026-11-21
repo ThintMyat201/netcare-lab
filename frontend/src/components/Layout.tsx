@@ -61,12 +61,12 @@ const QUICK_JUMP_ITEMS = [
     roles: ['admin', 'engineer'],
   },
   {
-    label: 'Computing Lab A · 2D Workstation Map',
-    type: 'Lab Floor Map',
+    label: 'Equipment Checklists · Workstation Inspections',
+    type: 'Operations',
     to: '/checklists',
     roles: ['admin', 'assistant'],
   },
-  { label: 'Incident Tickets · Kanban Triage Board', type: 'Operations', to: '/tickets', roles: ['admin', 'engineer'] },
+  { label: 'Incident Tickets', type: 'Operations', to: '/tickets', roles: ['admin', 'engineer'] },
   { label: 'Campus Locations & Room Codes', type: 'Administration', to: '/locations', roles: ['admin'] },
   { label: 'Shift Handover & Compliance', type: 'Operations', to: '/shifts', roles: ['admin', 'assistant'] },
   { label: 'Operational SLA Reports & CSV Export', type: 'Administration', to: '/reports', roles: ['admin'] },
@@ -81,7 +81,7 @@ const getNavigation = (role: string): NavGroup[] => {
       {
         label: 'OPERATIONS',
         items: [
-          ['/', 'Dashboard', LayoutDashboard],
+          ['/', 'My Activity', ScrollText],
           ['/shifts', 'Shift Schedule', CalendarDays],
           ['/checklists', 'Equipment Checklists', ClipboardCheck],
         ],

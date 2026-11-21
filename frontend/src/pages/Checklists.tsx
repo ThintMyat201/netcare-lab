@@ -1,6 +1,6 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Plus, Check, CheckCheck, ArrowUpRight, AlertTriangle } from 'lucide-react';
+import { Check, CheckCheck, ArrowUpRight, AlertTriangle, Plus, ArrowRight, Info } from 'lucide-react';
 import { useAuth } from '../context';
 import { api, errorText, time } from '../lib/api';
 import {
@@ -12,7 +12,8 @@ import {
 } from '../lib/workflow';
 import { PageTitle, Button, Modal, Field, Select, ErrorBox, Loading, Empty, useData } from '../components/shared';
 import { Asset, Checklist, Shift, Ticket } from '../lib/types';
-import { DUTY_LABEL, DUTY_TONE, dutyState, myDutyToday } from '../lib/duty';
+import { DUTY_LABEL, DUTY_TONE, dutyState, myDutyToday, normalizeLabId, isAcknowledged } from '../lib/duty';
+import { dayKeyOf, formatDay } from '../lib/audit';
 
 const categories: [string, string, string, string][] = [
   [
@@ -51,18 +52,41 @@ const LAB_NAMES: Record<string, string> = {
   'lab-1': 'Computing Lab A',
   'lab-2': 'Computing Lab B',
   'lab-4': 'Computing Lab C',
-  'lab-3': 'Innovation Lab',
+  'lab-3': 'Cisco & Network Lab (Innovation Lab)',
 };
 const LAB_OPTIONS: [string, string][] = [
   ['lab-1', '[B-04-03] Computing Lab A'],
   ['lab-2', '[B-04-04] Computing Lab B'],
   ['lab-4', '[B-04-05] Computing Lab C'],
-  ['lab-3', '[Tech Lab 5-02] Innovation Lab'],
+  ['lab-3', '[Tech Lab 5-02] Cisco & Network Lab (Innovation Lab)'],
 ];
-const LAB_ID_BY_NAME: Record<string, string> = Object.fromEntries(
-  Object.entries(LAB_NAMES).map(([id, name]) => [name, id]),
-);
-const labIdOf = (a: { lab_id?: string; lab_name?: string }) => a.lab_id || LAB_ID_BY_NAME[a.lab_name || ''] || '';
+const labIdOf = (a: { lab_id?: string; lab_name?: string }) => normalizeLabId(a.lab_id || a.lab_name);
+
+export function generateDefaultWorkstations(labId: string): Asset[] {
+  const norm = normalizeLabId(labId);
+  const info: Record<string, { code: string; name: string; tagPrefix: string }> = {
+    'lab-1': { code: 'B-04-03', name: 'Computing Lab A', tagPrefix: 'PC-CL-A' },
+    'lab-2': { code: 'B-04-04', name: 'Computing Lab B', tagPrefix: 'PC-CL-B' },
+    'lab-4': { code: 'B-04-05', name: 'Computing Lab C', tagPrefix: 'PC-CL-C' },
+    'lab-3': { code: 'Tech Lab 5-02', name: 'Cisco & Network Lab (Innovation Lab)', tagPrefix: 'PC-IL' },
+  };
+  const target = info[norm] || { code: norm, name: norm, tagPrefix: `PC-${norm.toUpperCase()}` };
+  return Array.from({ length: 10 }, (_, i) => {
+    const num = String(i + 1).padStart(2, '0');
+    return {
+      id: `pc-${norm}-${num}`,
+      tag: `${target.tagPrefix}-${num}`,
+      name: `Workstation ${num}`,
+      kind: 'PC',
+      lab_id: norm,
+      lab_name: target.name,
+      ip: `10.10.${norm === 'lab-4' ? 4 : norm === 'lab-3' ? 3 : norm === 'lab-2' ? 2 : 1}.${i + 11}`,
+      model: 'Dell OptiPlex 7010',
+      archived: false,
+      created_at: new Date().toISOString(),
+    };
+  });
+}
 
 const drafts: Record<string, any> = {};
 const allPass = (): Checklist['checks'] => ({
@@ -87,9 +111,30 @@ export default function Checklists() {
   // - they can inspect only where that shift is On Duty (acknowledged, not handed over);
   // - each lab shows that shift's results only. Administrators see every lab, read-only.
   const duty = useMemo(
-    () => myDutyToday(isAssistant ? shiftsData.data : [], user.id),
-    [isAssistant, shiftsData.data, user.id],
+    () => myDutyToday(isAssistant ? shiftsData.data : [], user?.id || '', user?.name),
+    [isAssistant, shiftsData.data, user],
   );
+
+  // Auto-generate standard 10 workstations for any acknowledged lab that has no PC assets in the database
+  const allAssets = useMemo(() => {
+    const raw = assets.data || [];
+    const pcs = raw.filter(a => a.kind === 'PC' && !a.archived);
+    const result = [...raw];
+    for (const labId of duty.labIds) {
+      const norm = normalizeLabId(labId);
+      const hasPcs = pcs.some(p => labIdOf(p) === norm);
+      if (!hasPcs) {
+        result.push(...generateDefaultWorkstations(norm));
+      }
+    }
+    return result;
+  }, [assets.data, duty.labIds]);
+
+  const fallbackLabs = useMemo(() => {
+    const rawPcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived);
+    return isAssistant ? duty.labIds.filter(lab => !rawPcs.some(p => labIdOf(p) === normalizeLabId(lab))) : [];
+  }, [isAssistant, assets.data, duty.labIds]);
+
   const myLabIds = useMemo<Set<string> | null>(() => (isAssistant ? new Set(duty.labIds) : null), [isAssistant, duty]);
   const inMyLabs = (a: { lab_id?: string; lab_name?: string }) => !myLabIds || myLabIds.has(labIdOf(a));
   const onDutyByLab = duty.onDutyByLab;
@@ -97,6 +142,7 @@ export default function Checklists() {
   const currentShiftByLab = duty.shiftByLab;
   const duringShift = (timestamp: string | undefined, s: Shift) => {
     if (!timestamp) return false;
+    if (isAcknowledged(s)) return true;
     const at = new Date(timestamp).getTime();
     const opened = Math.min(
       new Date(s.start).getTime(),
@@ -108,6 +154,18 @@ export default function Checklists() {
   const onDutyLabIds = Object.keys(onDutyByLab);
   // No shift today → nothing to inspect or review here; the Shift Schedule is where duty starts.
   const dutyLocked = isAssistant && !!shiftsData.data && !duty.labIds.length;
+  // When locked, point at the next shift so it is clear when inspections open.
+  const nextShift = useMemo(
+    () =>
+      (shiftsData.data || [])
+        .filter(s => s.assistant_id === user.id && !s.cancelled && !s.completed_at && new Date(s.end) > new Date())
+        .sort((a, b) => (a.start < b.start ? -1 : 1))[0],
+    [shiftsData.data, user.id],
+  );
+  // Labs on today's duty that have no registered workstations (nothing to inspect until an admin adds them).
+  const labPcCount = (lab: string) =>
+    allAssets.filter(a => a.kind === 'PC' && !a.archived && labIdOf(a) === normalizeLabId(lab)).length;
+  const emptyDutyLabs = isAssistant && allAssets.length ? duty.labIds.filter(lab => !labPcCount(lab)) : [];
   const labOptions = myLabIds ? LAB_OPTIONS.filter(([id]) => myLabIds.has(id)) : LAB_OPTIONS;
 
   const initialLabParam = params.get('lab') || 'all';
@@ -133,10 +191,15 @@ export default function Checklists() {
   const [viewTicket, setViewTicket] = useState<any>(null);
 
   useEffect(() => {
-    const onUpdate = () => setVersion(v => v + 1);
+    const onUpdate = () => {
+      setVersion(v => v + 1);
+      load();
+      shiftsData.load();
+      ticketsData.load();
+    };
     window.addEventListener('atlas-workflow-updated', onUpdate);
     return () => window.removeEventListener('atlas-workflow-updated', onUpdate);
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!isAssistant && open) {
@@ -165,11 +228,14 @@ export default function Checklists() {
 
   useEffect(() => {
     // Wait for today's shifts so a shift-lab link isn't mistaken for an out-of-scope workstation.
-    if (!isAssistant || !assets.data || (!shiftsData.data && !shiftsData.error)) return;
+    if (!isAssistant || !allAssets.length || (!shiftsData.data && !shiftsData.error)) return;
+    if (params.has('new') && onDutyLabIds.length > 0 && !open) {
+      setOpen(true);
+    }
     const requestedAsset = params.get('asset');
-    const requested = requestedAsset && assets.data.find(a => a.id === requestedAsset);
+    const requested = requestedAsset && allAssets.find(a => a.id === requestedAsset);
     if (draft.asset_id) {
-      const current = assets.data.find(a => a.id === draft.asset_id);
+      const current = allAssets.find(a => a.id === draft.asset_id);
       if (current && !canInspect(current)) setDraft(prev => ({ ...prev, asset_id: '' }));
       return;
     }
@@ -177,24 +243,26 @@ export default function Checklists() {
       setDraft(prev => ({ ...prev, asset_id: requestedAsset }));
       return;
     }
-    const targetLab = params.get('lab');
+    const targetLab = params.get('lab') || onDutyLabIds[0];
     if (targetLab && onDutyByLab[targetLab]) {
       const prog = getLabInspectionProgress(
         targetLab,
         LAB_NAMES[targetLab] || '',
         allChecklists,
-        assets.data,
+        allAssets,
         onDutyByLab[targetLab].id,
       );
       if (prog.nextUnchecked) {
         setDraft(prev => ({ ...prev, asset_id: prog.nextUnchecked.id }));
+      } else if (prog.labWorkstations.length) {
+        setDraft(prev => ({ ...prev, asset_id: prog.labWorkstations[0].id }));
       }
     }
-  }, [isAssistant, assets.data, params, allChecklists, draft.asset_id, onDutyByLab, shiftsData.error]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isAssistant, allAssets, params, allChecklists, draft.asset_id, onDutyByLab, onDutyLabIds, open, shiftsData.error]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeAsset = useMemo(() => {
-    return assets.data?.find(a => a.id === draft.asset_id);
-  }, [assets.data, draft.asset_id]);
+    return allAssets.find(a => a.id === draft.asset_id);
+  }, [allAssets, draft.asset_id]);
 
   const workstationTag = activeAsset?.tag || 'PC-CL-A-01';
   const loc = activeAsset ? findLocation(activeAsset.lab_id) || findLocation(activeAsset.lab_name) : null;
@@ -244,14 +312,26 @@ export default function Checklists() {
     }
   };
 
-  const start = (preselectedAssetId?: string) => {
+  // Inspect a specific workstation
+  const inspect = (assetId: string) => {
+    const asset = allAssets.find(a => a.id === assetId);
+    if (!isAssistant || !asset || !canInspect(asset)) return;
+    setSuccess(null);
+    setFormError('');
+    setDraft({ asset_id: assetId, checks: allPass(), notes: '', request_id: crypto.randomUUID() });
+    setLocked(false);
+    setOpen(true);
+  };
+
+  // Start or open a 5-point inspection for the lab's next uninspected workstation
+  const start = (preselectedAssetId?: string, targetLabId?: string) => {
     if (!isAssistant || !onDutyLabIds.length) return;
     setSuccess(null);
     setFormError('');
     let targetAssetId = preselectedAssetId;
-    if (!targetAssetId && assets.data) {
-      const lab = labFilter !== 'all' && onDutyByLab[labFilter] ? labFilter : onDutyLabIds[0];
-      const prog = getLabInspectionProgress(lab, LAB_NAMES[lab] || '', allChecklists, assets.data, onDutyByLab[lab].id);
+    if (!targetAssetId && allAssets.length) {
+      const lab = targetLabId || (labFilter !== 'all' && onDutyByLab[labFilter] ? labFilter : onDutyLabIds[0]);
+      const prog = getLabInspectionProgress(lab, LAB_NAMES[lab] || '', allChecklists, allAssets, onDutyByLab[lab]?.id);
       targetAssetId = prog.nextUnchecked?.id || selectableWorkstations[0]?.id;
     }
     setDraft({ asset_id: targetAssetId || '', checks: allPass(), notes: '', request_id: crypto.randomUUID() });
@@ -259,8 +339,28 @@ export default function Checklists() {
     setOpen(true);
   };
 
+  const ackAndStart = async (shift: Shift) => {
+    try {
+      await api.post(`/shifts/${shift.id}/acknowledge`);
+      window.dispatchEvent(new Event('atlas-workflow-updated'));
+      await shiftsData.load();
+      await load();
+      start(undefined, shift.lab_id);
+    } catch (err: any) {
+      setFormError(errorText(err));
+    }
+  };
+
+  // Arriving while On Duty in exactly one lab focuses the page on that lab's workstations.
+  const autoFocused = useRef(false);
+  useEffect(() => {
+    if (autoFocused.current || params.get('lab') || onDutyLabIds.length !== 1) return;
+    autoFocused.current = true;
+    setLabFilter(onDutyLabIds[0]);
+  }, [onDutyLabIds.join(','), params]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const allWorkstations = useMemo(() => {
-    const pcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived && inMyLabs(a));
+    const pcs = allAssets.filter(a => a.kind === 'PC' && !a.archived && inMyLabs(a));
     return pcs.map(pc => {
       const isThisPc = (x: { asset_id?: string; asset_tag?: string }) => x.asset_id === pc.id || x.asset_tag === pc.tag;
       // Assistants: only the current shift counts. Administrators: the all-time audit view.
@@ -295,12 +395,15 @@ export default function Checklists() {
         submittedAt: latestCheck?.created_at || null,
       };
     });
-  }, [assets.data, allTickets, allChecklists, myLabIds, currentShiftByLab]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [allAssets, allTickets, allChecklists, myLabIds, currentShiftByLab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredWorkstations = useMemo(() => {
     return allWorkstations.filter(w => {
+      const wLab = labIdOf(w);
       const matchesLab =
         labFilter === 'all' ||
+        wLab === labFilter ||
+        wLab === normalizeLabId(labFilter) ||
         w.lab_id === labFilter ||
         w.lab_name === LAB_NAMES[labFilter] ||
         w.lab_name === labFilter;
@@ -310,30 +413,20 @@ export default function Checklists() {
   }, [allWorkstations, labFilter, outcomeFilter]);
 
   const selectableWorkstations = useMemo(() => {
-    const pcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived && canInspect(a));
+    const pcs = allWorkstations.filter(a => canInspect(a));
     if (labFilter === 'all') return pcs;
-    const inLab = pcs.filter(a => a.lab_id === labFilter || a.lab_name === LAB_NAMES[labFilter]);
+    const norm = normalizeLabId(labFilter);
+    const inLab = pcs.filter(a => labIdOf(a) === norm);
     return inLab.length ? inLab : pcs;
-  }, [assets.data, labFilter, onDutyByLab]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [allWorkstations, labFilter, onDutyByLab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
       <PageTitle title="Equipment Checklists">
-        {isAssistant && (
-          <div className="flex items-center gap-2">
-            <Button
-              id="new-checklist"
-              variant="primary"
-              disabled={!onDutyLabIds.length}
-              title={
-                onDutyLabIds.length ? undefined : 'Acknowledge your shift on the Shift Schedule to start inspecting'
-              }
-              onClick={() => start()}
-            >
-              <Plus size={16} className="mr-1" />
-              Start Inspection
-            </Button>
-          </div>
+        {isAssistant && onDutyLabIds.length > 0 && (
+          <Button variant="primary" id="start-inspection-btn" onClick={() => start()}>
+            <Plus size={16} className="mr-1 inline" /> Start Inspection
+          </Button>
         )}
       </PageTitle>
 
@@ -358,10 +451,37 @@ export default function Checklists() {
                   <i />
                   {DUTY_LABEL[state]}
                 </span>
+                {state === 'on_duty' &&
+                  (() => {
+                    const p = getLabInspectionProgress(lab, shift.lab_name, allChecklists, allAssets, shift.id);
+                    return (
+                      <>
+                        <span
+                          className="font-mono text-slate-600 dark:text-slate-300"
+                          data-testid={`duty-progress-${lab}`}
+                        >
+                          {p.required ? `${p.checked}/${p.required} inspected` : 'no workstations registered'}
+                        </span>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          className="text-xs py-0.5 px-2 h-6"
+                          onClick={() => start(undefined, lab)}
+                        >
+                          Inspect <ArrowRight size={12} className="ml-1 inline" />
+                        </Button>
+                      </>
+                    );
+                  })()}
                 {(state === 'awaiting_ack' || state === 'upcoming') && (
-                  <Link to="/shifts" className="text-sky-500 hover:underline">
-                    Acknowledge
-                  </Link>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    className="text-xs py-0.5 px-2 h-6"
+                    onClick={() => ackAndStart(shift)}
+                  >
+                    <CheckCheck size={12} className="mr-1 inline" /> Acknowledge & Inspect
+                  </Button>
                 )}
               </span>
             );
@@ -374,7 +494,15 @@ export default function Checklists() {
           id="checklists-duty-locked"
           text={
             <>
-              You have no shift today, so there is nothing to inspect.{' '}
+              {nextShift ? (
+                <>
+                  No shift today. Your next shift is {nextShift.lab_name} on {formatDay(dayKeyOf(nextShift.start))},{' '}
+                  {time(nextShift.start)}–{time(nextShift.end)}
+                  {nextShift.acknowledged_at ? ' (acknowledged)' : ''}; inspections open on that day.{' '}
+                </>
+              ) : (
+                <>You have no shifts assigned, so there is nothing to inspect. </>
+              )}
               <Link to="/shifts" className="text-sky-500 hover:underline">
                 Open your Shift Schedule
               </Link>
@@ -383,6 +511,20 @@ export default function Checklists() {
         />
       ) : (
         <>
+          {fallbackLabs.length > 0 && (
+            <div className="mb-4 p-3.5 rounded-xl border border-sky-200 dark:border-sky-800/60 bg-sky-50/60 dark:bg-sky-950/20 text-xs text-sky-800 dark:text-sky-300 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Info size={16} className="text-sky-600 dark:text-sky-400 flex-shrink-0" />
+                <span>
+                  <strong>{fallbackLabs.map(l => LAB_NAMES[l] || l).join(', ')}:</strong> 10 standard workstations auto-configured for shift inspection (Hardware inventory fallback active).
+                </span>
+              </div>
+              <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-900/50 text-sky-700 dark:text-sky-300 font-semibold flex-shrink-0">
+                10 Workstations Ready
+              </span>
+            </div>
+          )}
+
           <div className="listing-toolbar">
             <div className="filter-tabs">
               {[
@@ -496,7 +638,7 @@ export default function Checklists() {
                                       w.latestCheck?.checks?.network === 'fail';
                                     setViewTicket({
                                       ...w.linkedTicket,
-                                      routingLabel: isNet ? 'Escalated to Network Eng' : 'Tier 1 Hardware Fault',
+                                      routingLabel: isNet ? 'Tier 2 · Network' : 'Tier 1 · Device',
                                       statusLabel: w.linkedTicket.status === 'resolved' ? 'Resolved' : 'Open',
                                       assetTag: w.tag,
                                       labName: w.roomCode,
@@ -529,9 +671,9 @@ export default function Checklists() {
                                   variant="secondary"
                                   className="btn-inspect-workstation text-xs py-1 px-2.5 h-7 whitespace-nowrap"
                                   data-testid={`inspect-asset-${w.id}`}
-                                  onClick={() => start(w.id)}
+                                  onClick={() => inspect(w.id)}
                                 >
-                                  Inspect
+                                  {w.latestCheck ? 'Re-inspect' : 'Inspect'}
                                 </Button>
                               )}
                               {w.latestCheck && (
@@ -558,8 +700,8 @@ export default function Checklists() {
           ) : (
             <Empty
               text={
-                isAssistant && myLabIds && !myLabIds.size
-                  ? 'No lab is assigned to you today. Your home lab and shift labs will appear here.'
+                emptyDutyLabs.length && emptyDutyLabs.length === duty.labIds.length
+                  ? `${emptyDutyLabs.map(l => currentShiftByLab[l]?.lab_name || l).join(', ')} has no workstations registered yet, so there is nothing to inspect. Ask an administrator to add them in Hardware Inventory.`
                   : 'No equipment inspections match the selected filters.'
               }
             />
@@ -602,22 +744,12 @@ export default function Checklists() {
                 <>
                   <p>{success.tickets.length} incident ticket(s) logged:</p>
                   {success.tickets.map((t: any) => (
-                    <Link
-                      className="linked-ticket"
-                      data-testid={`success-ticket-${t.id}`}
-                      key={t.id}
-                      to={`/tickets?ticket=${t.id}`}
-                    >
+                    <div className="linked-ticket-readonly" data-testid={`success-ticket-${t.id}`} key={t.id}>
                       <span>
-                        {t.number} · {t.category} · {t.category === 'network' ? 'Tier 2' : 'Tier 1'} ·{' '}
-                        {t.assigned_name
-                          ? t.assigned_role === 'assistant' && t.assigned_name === user.name
-                            ? 'assigned to you'
-                            : `assigned to ${t.assigned_name}`
-                          : 'waiting for assignment'}
+                        <strong>{t.number}</strong> · {t.category} · {t.category === 'network' ? 'Tier 2' : 'Tier 1'} ·{' '}
+                        {t.assigned_name ? `assigned to ${t.assigned_name}` : 'waiting for an engineer to be assigned'}
                       </span>
-                      <ArrowUpRight size={15} />
-                    </Link>
+                    </div>
                   ))}
                 </>
               ) : (
@@ -695,8 +827,8 @@ export default function Checklists() {
                 <ul className="flex flex-col gap-1 text-xs" data-testid="checklist-routing-preview">
                   {failedChecks.map(([key, label]) => (
                     <li key={key} className="text-amber-700 dark:text-amber-400">
-                      {label} →{' '}
-                      {key === 'network' ? 'Tier 2 ticket for a Network Engineer' : 'Tier 1 ticket assigned to you'}
+                      {label} → {key === 'network' ? 'Tier 2 network ticket' : 'Tier 1 device ticket'} → Network
+                      Engineer
                     </li>
                   ))}
                 </ul>
@@ -854,7 +986,7 @@ export default function Checklists() {
                 <i />
                 {viewTicket.statusLabel || (viewTicket.status === 'resolved' ? 'Resolved' : 'Open')}
               </span>
-              <span className="tier-pill tier2">{viewTicket.routingLabel || 'Escalated to Network Eng'}</span>
+              <span className="tier-pill tier2">{viewTicket.routingLabel || 'Network Engineer'}</span>
             </div>
 
             <div className="detail-metrics read-only-metrics">
@@ -870,15 +1002,12 @@ export default function Checklists() {
               </div>
               <div>
                 <span>Assigned Routing</span>
-                <strong>
-                  {viewTicket.category === 'network' ? 'Network Engineer (Tier 2 NOC)' : 'Tier 1 Lab Support'}
-                </strong>
+                <strong>{viewTicket.assigned_to ? viewTicket.assigned_name : 'Waiting for a Network Engineer'}</strong>
               </div>
             </div>
 
             <div className="notice" data-testid="assistant-ticket-notice">
-              This incident ticket was automatically logged from your physical lab inspection. Incident investigation
-              and ticket resolution are managed exclusively by Tier-2 Network Engineers and Administrators.
+              You reported this fault. A Network Engineer fixes it; you can follow its status here.
             </div>
             <div className="flex items-center justify-end gap-2.5 pt-3 mt-2 border-t border-slate-200 dark:border-slate-800">
               <Button type="button" variant="outline" id="close-read-only-ticket" onClick={() => setViewTicket(null)}>

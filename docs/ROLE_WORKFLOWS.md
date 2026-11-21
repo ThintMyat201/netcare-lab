@@ -4,23 +4,24 @@ This is how Atlas NetCare's three operational modules work together, and what ea
 
 | Role | In one line |
 | --- | --- |
-| **Administrator** | Plans the roster, watches progress, and assigns work. Does no hands-on work. |
-| **IT Assistant** | Works their own shifts, inspects workstations while on duty, and fixes Tier 1 device faults. |
-| **Network Engineer** | Fixes Tier 2 network and access-point faults and uses the remote network tools. |
+| **Administrator** | Plans the roster, watches progress, and assigns or reassigns tickets. Does no hands-on work. |
+| **IT Assistant** | Works their own shifts, inspects workstations while on duty, and **reports** faults. Fixes nothing. |
+| **Network Engineer** | **Fixes every fault**: Tier 1 PC/device and Tier 2 network/AP. Uses the remote network tools. |
 
 ```
  Admin assigns shift ──► Assistant acknowledges ──► On duty in that lab
                                                       │
                                      5-point inspection per workstation
                                                       │
-                     ┌───────────── each failed check opens a ticket ─────────────┐
-                     ▼                                                            ▼
-        Network check failed / AP fault                      Power · Display · Peripherals · Software
-        Tier 2 → Network Engineer                            Tier 1 → the inspecting IT Assistant
-        (fewest open tickets)                                (or whoever is on duty in that lab)
-                     │                                                            │
-             Begin Investigation ──► Mark as Resolved (notes ≥ 10 chars) ◄── Begin Investigation
+                          each failed check opens a ticket
                                                       │
+              Tier 2 (network check / AP)   or   Tier 1 (power · display · peripherals · software)
+                                                      │
+                    auto-assigned to the Network Engineer with the fewest open tickets
+                    (no active engineer → waits in the admin's Unassigned tab; admin may reassign)
+                                                      │
+                Engineer: Begin Investigation ──► Mark as Resolved (notes ≥ 10 chars)
+
                       Assistant hands over the shift: "x/y inspected · n faults logged"
 ```
 
@@ -66,20 +67,20 @@ No part in shifts. The roster covers lab duty only.
 ## 2. Equipment Checklists
 
 ### IT Assistant
-- **What they see:** their **home lab** (operational scope) plus the labs of **today's shifts**. Workstations in other labs are hidden.
-- **When they can inspect:** only while **on duty**, meaning on an acknowledged, unfinished shift today for that workstation's lab. The API refuses other inspections (`409`), and the *Start Inspection* and *Inspect* buttons appear only where it's allowed.
+- **What they see:** only labs where they have a **shift today**. With no shift today the page is locked. Workstations in other labs are hidden.
+- **When they can inspect:** only while **on duty**, meaning on an acknowledged, unfinished shift today for that workstation's lab. The API refuses other inspections (`409`). There's no separate "start" step: being On Duty is what turns on the *Inspect* button on that lab's workstation rows. Arriving on duty in a single lab opens the page on that lab, and the duty strip shows live progress ("3/10 inspected").
 - **The inspection.** Five checks, each marked **Pass** or **Fail**:
 
   | Check | If it fails |
   | --- | --- |
-  | Power & Boot Sequence | Tier 1 ticket |
-  | Monitor & Display | Tier 1 ticket |
-  | Keyboard & Mouse | Tier 1 ticket |
-  | Campus Network & Connectivity | **Tier 2** ticket |
-  | Required Applications | Tier 1 ticket |
+  | Power & Boot Sequence | Tier 1 device ticket → Network Engineer |
+  | Monitor & Display | Tier 1 device ticket → Network Engineer |
+  | Keyboard & Mouse | Tier 1 device ticket → Network Engineer |
+  | Campus Network & Connectivity | **Tier 2** network ticket → Network Engineer |
+  | Required Applications | Tier 1 device ticket → Network Engineer |
 
   While filling in the form, the assistant sees where each failed check will go. If anything fails, a fault description is required (at least 10 characters), and it becomes the ticket's description.
-- **What saving does.** The server records the inspection against the current shift and opens one ticket per failed check. If an open ticket already exists for the same workstation and fault, the new report is added to it instead of creating a duplicate. The confirmation lists the real ticket numbers and who each one went to.
+- **What saving does.** The server records the inspection against the current shift and opens one ticket per failed check. If an open ticket already exists for the same workstation and fault, the new report is added to it instead of creating a duplicate. The confirmation lists the real ticket numbers and the engineer each one went to. The assistant can follow a fault's status from the workstation row (read-only); they have no ticket queue.
 - **Safe retries.** Each submission has a unique key. If the connection drops, the form stays locked; pressing Save again sends the identical record, and the server confirms it rather than duplicating it.
 
 ### Administrator
@@ -96,7 +97,9 @@ No access. The page redirects to their tickets.
 | Fault | Tier | Assigned to |
 | --- | --- | --- |
 | Network check failed, any access-point fault, or a Network/Connectivity report | **Tier 2** (high priority by default) | The active Network Engineer with the **fewest unresolved tickets** |
-| Power, display, peripherals, software, other | **Tier 1** | The **IT Assistant who found it**; otherwise the assistant **on duty in that lab right now**; otherwise left **unassigned** for the admin |
+| Power, display, peripherals, software, other | **Tier 1** | The active Network Engineer with the **fewest unresolved tickets** |
+
+The tier classifies the fault and sets its default priority; it doesn't change who fixes it. With no active engineer the ticket waits, unassigned, for the administrator.
 
 Every routing decision is recorded in the ticket's activity timeline, with the reason.
 
@@ -107,11 +110,10 @@ Every routing decision is recorded in the ticket's activity timeline, with the r
 
 | | Administrator | Network Engineer | IT Assistant |
 | --- | --- | --- | --- |
-| Tickets they see | All | Assigned to them | Assigned to them, plus ones they reported |
-| Report an issue | ✅ | ✅ | ✅ |
-| Begin Investigation / Mark as Resolved | — | Tier 2, assigned to them or unassigned | Tier 1, assigned to them or unassigned |
-| Assign / reassign | ✅, only to the role that owns the tier | — | — |
-| A ticket in another queue | — | Read-only ("Handled by …") | Read-only ("Handled by …") |
+| Tickets they see | All (Tickets page) | Assigned to them (Tickets page) | Only faults they reported, read-only, on Equipment Checklists |
+| Report a fault | ✅ Report Issue | ✅ Report Issue | ✅ by failing a check during an inspection |
+| Begin Investigation / Mark as Resolved | — | ✅ both tiers, assigned to them or unassigned | — |
+| Assign / reassign | ✅ to Network Engineers | — | — |
 
 The administrator's ticket list has an **Unassigned** tab: anything waiting there needs an owner.
 
@@ -131,7 +133,8 @@ The administrator's ticket list has an **Unassigned** tab: anything waiting ther
 | *Inspected By* field | Always the signed-in user, so it added nothing. |
 | Browser-only success for acknowledge / cancel / handover / ticket status / remediation | The screen showed "On duty", "Completed" or "Resolved" even when the server refused. Errors are now shown instead. |
 | Hard-coded assignees ("Daniel Reyes", "Jamie Santos") | Tickets showed people who weren't responsible for them. Real routing replaces them. |
-| Admin *Begin Investigation / Mark as Resolved* and remediation buttons; admin shift acknowledge | Administrators oversee and assign; hands-on work belongs to the role that owns it. |
+| Admin *Begin Investigation / Mark as Resolved* and remediation buttons; admin shift acknowledge | Administrators oversee and assign; hands-on work belongs to engineers. |
+| Assistant *My Tickets* queue and Tier 1 ticket ownership | Assistants find and report faults; every fault, PC or AP, is fixed by a Network Engineer. |
 | "Requires 4 workstations" shift target | The target is now every workstation in the lab, counted for that shift only. |
 | README's "2D lab floor readiness map" | It didn't exist in the app. |
 
@@ -141,5 +144,5 @@ The administrator's ticket list has an **Unassigned** tab: anything waiting ther
 | --- | --- |
 | Permissions per role (`ack`, `checklist`, `tickets`, `assign`, `remediate`, …) | `backend/core.py` → `PERMS` |
 | Shift ownership, handover rule, per-shift progress | `backend/roster.py` → `own_shift`, `complete_shift`, `shift_progress` |
-| On-duty inspections, routing, queue visibility, tier-matched work and assignment | `backend/tickets.py` → `on_duty_shift`, `route_assignee`, `ticket_scope`, `ticket_role`, `progress`, `assign_ticket` |
+| On-duty inspections, engineer routing, queue visibility, engineer-only work and assignment | `backend/tickets.py` → `on_duty_shift`, `route_assignee`, `ticket_scope`, `ticket_role`, `progress`, `assign_ticket` |
 | Tests for each rule | `tests/test_api.py` |

@@ -806,8 +806,8 @@ export default function Dashboard() {
                       </div>
                       <p className="text-xs text-slate-600 dark:text-slate-300 truncate my-0.5">{t.title}</p>
                       <small className="text-[11px] text-slate-400 dark:text-slate-500 block">
-                        Auto-routed to {t.category === 'network' ? 'Network Engineer' : 'Lab Support'} · Read-only
-                        tracking
+                        {t.assigned_to ? `Assigned to ${t.assigned_name}` : 'Waiting for a Network Engineer'} ·
+                        Read-only tracking
                       </small>
                     </div>
                   </div>

@@ -46,14 +46,14 @@ Why this implementation exemplifies software engineering best practices:
 
 | Feature / Operational Domain | 🛠️ IT Assistant | 🌐 Network Engineer | ⚙️ Administrator |
 | :--- | :---: | :---: | :---: |
-| **Role-Tailored Dashboard & CSV/PDF Snapshot (`/`)** | ✅ | ✅ | ✅ |
+| **Campus Dashboard & CSV/PDF Snapshot (`/`)** | — | ✅ | ✅ |
+| **Personal Daily Activity Log (`/`)** | ✅ | — | — |
 | **Schedule, Assign & Cancel Staff Duty Roster (`/shifts`)** | — | — | ✅ |
 | **Acknowledge Own Shifts & Submit Handover (`/shifts`)** | ✅ (own only) | — | 👁️ Monitor |
 | **5-Point Workstation Inspections on an Acknowledged Shift (`/checklists`)** | ✅ (own labs) | — | 👁️ Audit View |
-| **Report Hardware or Network Fault Incidents (`/tickets`)** | ✅ | ✅ | ✅ |
-| **Work Tier 1 Device Tickets (start / resolve) (`/tickets`)** | ✅ (assigned to them) | — | — |
-| **Work Tier 2 Network / AP Tickets (start / resolve) (`/tickets`)** | — | ✅ (assigned to them) | — |
-| **View All Tickets & Assign / Reassign by Tier (`/tickets`)** | — | — | ✅ |
+| **Report Hardware or Network Faults** | ✅ (via inspections) | ✅ | ✅ |
+| **Fix Tickets, Tier 1 PC/Device and Tier 2 Network/AP (start / resolve) (`/tickets`)** | — | ✅ (assigned to them) | — |
+| **View All Tickets & Assign / Reassign to Engineers (`/tickets`)** | — | — | ✅ |
 | **Live Wireless AP Telemetry, 24h Traffic Charts & Alerts (`/monitoring`)** | — | ✅ | ✅ |
 | **Remote Remediation: PoE Reboot / 5GHz Rebalance / Agent Restart (`/monitoring`)** | — | ✅ | — |
 | **Trigger & Reset Network Fault Simulations (demo) (`/monitoring`)** | — | ✅ | ✅ |

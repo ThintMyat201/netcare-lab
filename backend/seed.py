@@ -158,7 +158,7 @@ async def seed():
             'lab_name': a['lab_name'],
             'category': cat,
             'tier': 'Tier 2 · Network / Connectivity' if cat == 'network' else 'Tier 1 · Hardware / Peripheral',
-            'assigned_role': 'engineer' if cat == 'network' else 'assistant',
+            'assigned_role': 'engineer',
             'assigned_to': None,
             'title': title,
             'description': 'Reported during the morning equipment inspection. Fictional demonstration record.',

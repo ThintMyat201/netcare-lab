@@ -68,20 +68,11 @@ export default function Tickets() {
     [list.data, version], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
-  // Everyone but the administrator works a personal queue (the API applies the same scope):
-  // engineers their assigned Tier 2 tickets; assistants their assigned Tier 1 tickets plus faults they reported.
+  // Administrators see every ticket; Network Engineers work their own queue (both tiers). The API applies the same scope.
   const isEngineer = user.role === 'engineer';
-  const isAssistantRole = user.role === 'assistant';
   const visibleTickets = useMemo(
-    () =>
-      user.role === 'admin'
-        ? allTickets
-        : allTickets.filter(
-            t =>
-              t.assigned_to === user.id ||
-              (isAssistantRole && (t.created_by === user.id || (t.reporter_ids || []).includes(user.id))),
-          ),
-    [allTickets, isAssistantRole, user.id, user.role],
+    () => (user.role === 'admin' ? allTickets : allTickets.filter(t => t.assigned_to === user.id)),
+    [allTickets, user.id, user.role],
   );
 
   useEffect(() => {
@@ -137,7 +128,7 @@ export default function Tickets() {
 
   return (
     <>
-      <PageTitle title={isEngineer ? 'My Assigned Tickets' : isAssistantRole ? 'My Tickets' : 'Incident Tickets'}>
+      <PageTitle title={isEngineer ? 'My Assigned Tickets' : 'Incident Tickets'}>
         <Button
           variant="primary"
           id="report-incident"
