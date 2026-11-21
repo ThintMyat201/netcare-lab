@@ -100,7 +100,9 @@ const allPass = (): Checklist['checks'] => ({
 export default function Checklists() {
   const { user } = useAuth();
   const isAssistant = user?.role === 'assistant';
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  // `?new=1` opens the inspection form once on arrival; it must not reopen it after the user closes it.
+  const autoOpened = useRef(false);
   const { data, error, busy, load } = useData<Checklist[]>('/checklists');
   const assets = useData<Asset[]>('/assets');
   const ticketsData = useData<Ticket[]>('/tickets');
@@ -229,7 +231,8 @@ export default function Checklists() {
   useEffect(() => {
     // Wait for today's shifts so a shift-lab link isn't mistaken for an out-of-scope workstation.
     if (!isAssistant || !allAssets.length || (!shiftsData.data && !shiftsData.error)) return;
-    if (params.has('new') && onDutyLabIds.length > 0 && !open) {
+    if (params.has('new') && onDutyLabIds.length > 0 && !autoOpened.current) {
+      autoOpened.current = true;
       setOpen(true);
     }
     const requestedAsset = params.get('asset');
@@ -276,6 +279,11 @@ export default function Checklists() {
       return;
     }
     setOpen(nextOpen);
+    if (!nextOpen && params.has('new')) {
+      const next = new URLSearchParams(params);
+      next.delete('new');
+      setParams(next, { replace: true });
+    }
   };
 
   const failedChecks = categories.filter(([key]) => draft.checks?.[key] === 'fail');
@@ -755,7 +763,7 @@ export default function Checklists() {
               ) : (
                 <p>All five checks passed.</p>
               )}
-              <Button id="checklist-done" variant="primary" onClick={() => setOpen(false)}>
+              <Button id="checklist-done" variant="primary" onClick={() => handleModalChange(false)}>
                 Done
               </Button>
             </div>
@@ -863,7 +871,7 @@ export default function Checklists() {
               )}
 
               <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
-                <Button type="button" variant="outline" disabled={sending} onClick={() => setOpen(false)}>
+                <Button type="button" variant="outline" disabled={sending} onClick={() => handleModalChange(false)}>
                   Cancel
                 </Button>
                 <Button type="submit" id="submit-checklist" variant="primary" disabled={sending || !draft.asset_id}>

@@ -148,15 +148,11 @@ export default function Shifts() {
     }
   };
 
-  const acknowledgeShift = (s: any, navigateToChecklist = true) =>
+  // Acknowledging only confirms the shift; the assistant starts inspections themselves via "Inspect Lab".
+  const acknowledgeShift = (s: any) =>
     runShiftAction(
       () => api.post(`/shifts/${s.id}/acknowledge`),
-      `Shift acknowledged for ${s.lab_name} (${s.shift_window}). Opening equipment checklist...`,
-      () => {
-        if (navigateToChecklist) {
-          navigate(`/checklists?lab=${s.lab_id}&new=1&shift=${s.id}`);
-        }
-      },
+      `Shift acknowledged for ${s.lab_name} (${s.shift_window}). Use "Inspect Lab" when you are ready to start inspections.`,
     );
 
   const cancelShift = (s: any) =>
@@ -334,9 +330,9 @@ export default function Shifts() {
                               variant="primary"
                               className="text-xs py-1 px-2.5 h-7 whitespace-nowrap"
                               disabled={busy}
-                              onClick={() => acknowledgeShift(s, true)}
+                              onClick={() => acknowledgeShift(s)}
                             >
-                              <CheckCheck size={13} className="mr-1 inline" /> Acknowledge & Inspect
+                              <CheckCheck size={13} className="mr-1 inline" /> Acknowledge Shift
                             </Button>
                           )}
                           {isAssistant && s.assistant_id === user.id && canInspect(dutyState(s)) && (
@@ -556,10 +552,10 @@ export default function Shifts() {
                       disabled={busy}
                       onClick={() => {
                         setSelectedShift(null);
-                        acknowledgeShift(s, true);
+                        acknowledgeShift(s);
                       }}
                     >
-                      <CheckCheck size={14} className="mr-1 inline" /> Acknowledge & Start Inspection
+                      <CheckCheck size={14} className="mr-1 inline" /> Acknowledge Shift
                     </Button>
                   )}
 
