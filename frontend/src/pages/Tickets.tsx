@@ -68,12 +68,20 @@ export default function Tickets() {
     [list.data, version], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
-  // Network Engineers work only their own queue: tickets an administrator (or they themselves) assigned to them.
-  // Unassigned tickets and other people's tickets stay with the administrator's overview.
+  // Everyone but the administrator works a personal queue (the API applies the same scope):
+  // engineers their assigned Tier 2 tickets; assistants their assigned Tier 1 tickets plus faults they reported.
   const isEngineer = user.role === 'engineer';
+  const isAssistantRole = user.role === 'assistant';
   const visibleTickets = useMemo(
-    () => (isEngineer ? allTickets.filter(t => t.assigned_to === user.id) : allTickets),
-    [allTickets, isEngineer, user.id],
+    () =>
+      user.role === 'admin'
+        ? allTickets
+        : allTickets.filter(
+            t =>
+              t.assigned_to === user.id ||
+              (isAssistantRole && (t.created_by === user.id || (t.reporter_ids || []).includes(user.id))),
+          ),
+    [allTickets, isAssistantRole, user.id, user.role],
   );
 
   useEffect(() => {
@@ -91,10 +99,10 @@ export default function Tickets() {
       const enriched = enrichTicket(r.data);
       saveLocalTicket(enriched);
       setCreated(
-        `Issue reported and linked to ticket ${enriched.number} (${enriched.tier}).` +
-          (isEngineer && enriched.assigned_to !== user.id
-            ? ' It will appear in your list once an administrator assigns it to you.'
-            : ''),
+        `Issue reported as ${enriched.number} (${enriched.tier}) · ` +
+          (enriched.assigned_to
+            ? `assigned to ${enriched.assigned_to === user.id ? 'you' : enriched.assigned_name}.`
+            : 'waiting for an administrator to assign it.'),
       );
       setOpen(false);
       setSelected(enriched);
@@ -129,7 +137,7 @@ export default function Tickets() {
 
   return (
     <>
-      <PageTitle title={isEngineer ? 'My Assigned Tickets' : 'Incident Tickets'}>
+      <PageTitle title={isEngineer ? 'My Assigned Tickets' : isAssistantRole ? 'My Tickets' : 'Incident Tickets'}>
         <Button
           variant="primary"
           id="report-incident"
@@ -296,7 +304,7 @@ export default function Tickets() {
       ) : (
         <Empty
           text={
-            isEngineer && !visibleTickets.length
+            user.role !== 'admin' && !visibleTickets.length
               ? 'No tickets are assigned to you right now.'
               : 'No tickets match the selected filter.'
           }

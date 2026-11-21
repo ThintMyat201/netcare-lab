@@ -5,7 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
-from core import db, uid, stamp, now, audit, authorize, lease, Document, Input, DEMO
+from core import db, uid, stamp, now, audit, authorize, lease, Document, Input, DEMO, duty_state
 from auth import current
 from inventory import get_lab
 
@@ -70,6 +70,11 @@ async def normalize_campus_shifts():
     for sid, lid, lname, aid, aname, sh, eh, label in windows:
         s_dt = day_base.replace(hour=sh).isoformat()
         e_dt = day_base.replace(hour=eh).isoformat()
+        # A new campus day starts the seeded shift fresh instead of carrying yesterday's ack / handover.
+        await db.shifts.update_one(
+            {'id': sid, 'start': {'$ne': s_dt}},
+            {'$set': {'acknowledged_at': None, 'completed_at': None, 'handover_notes': '', 'cancelled': False}},
+        )
         await db.shifts.update_one(
             {'id': sid},
             {
@@ -96,11 +101,37 @@ async def normalize_campus_shifts():
         )
 
 
+async def shift_progress(s):
+    """Workstations in the shift's lab inspected during this shift, and the faults those inspections logged."""
+    total = await db.assets.count_documents({'kind': 'PC', 'lab_id': s['lab_id'], 'archived': False})
+    checks = await db.checklists.find({'shift_id': s['id']}, {'_id': 0, 'asset_id': 1, 'tickets': 1}).to_list(500)
+    return {
+        'workstations': total,
+        'inspected': len({c['asset_id'] for c in checks}),
+        'faults_logged': sum(len(c.get('tickets') or []) for c in checks),
+    }
+
+
+def _with_status(s, progress):
+    state = duty_state(s)
+    return {**s, 'status': shift_status(s), 'duty_state': state, 'on_duty': state == 'on_duty', **progress}
+
+
 @router.get('/shifts', response_model=list[Document])
 async def shifts(user=Depends(current)):
     await authorize(user, 'view')
     rows = await db.shifts.find({}, {'_id': 0}).sort('start', 1).to_list(500)
-    return [{**s, 'status': shift_status(s)} for s in rows]
+    return [_with_status(s, await shift_progress(s)) for s in rows]
+
+
+async def own_shift(id, user):
+    row = await db.shifts.find_one({'id': id, 'cancelled': False}, {'_id': 0})
+    if not row:
+        raise HTTPException(404, 'Shift not found.')
+    if row['assistant_id'] != user['id']:
+        await audit(user, 'Access denied', f'Shift {id} belongs to {row["assistant_name"]}')
+        raise HTTPException(403, 'Only the assigned assistant can acknowledge or hand over this shift.')
+    return row
 
 
 @router.post('/shifts', response_model=Document)
@@ -146,15 +177,17 @@ async def add_shift(body: ShiftInput, user=Depends(current)):
         await db.shifts.insert_one(row.copy())
     await make_reminders()
     await audit(user, 'Shift assigned', f'{assistant["name"]} → {lab["name"]}', row['id'])
-    return {**row, 'status': shift_status(row)}
+    return _with_status(row, await shift_progress(row))
 
 
 @router.post('/shifts/{id}/acknowledge', response_model=Document)
 async def ack(id: str, user=Depends(current)):
     await authorize(user, 'ack')
-    row = await db.shifts.find_one({'id': id, 'cancelled': False}, {'_id': 0})
-    if not row:
-        raise HTTPException(404, 'Shift not found.')
+    row = await own_shift(id, user)
+    if row.get('completed_at'):
+        raise HTTPException(409, 'This shift is already completed.')
+    if duty_state(row) == 'missed':
+        raise HTTPException(409, 'This shift ended without being acknowledged and is recorded as missed.')
     if not row.get('acknowledged_at'):
         at = stamp()
         result = await db.shifts.update_one({'id': id, 'acknowledged_at': None}, {'$set': {'acknowledged_at': at}})
@@ -162,27 +195,38 @@ async def ack(id: str, user=Depends(current)):
         if result.modified_count:
             await audit(user, 'Shift acknowledged', row['lab_name'], id)
     row = await db.shifts.find_one({'id': id}, {'_id': 0})
-    return {**row, 'status': shift_status(row)}
+    return _with_status(row, await shift_progress(row))
 
 
 @router.post('/shifts/{id}/complete', response_model=Document)
 async def complete_shift(id: str, body: ShiftCompleteInput, user=Depends(current)):
     await authorize(user, 'ack')
-    row = await db.shifts.find_one({'id': id, 'cancelled': False}, {'_id': 0})
-    if not row:
-        raise HTTPException(404, 'Shift not found.')
+    row = await own_shift(id, user)
+    progress = await shift_progress(row)
     if row.get('completed_at'):
-        return {**row, 'status': shift_status(row)}
-    at = stamp()
-    notes = body.handover_notes.strip() or 'All scheduled lab workstation inspections completed. Handover verified.'
-    ack_at = row.get('acknowledged_at') or at
-    await db.shifts.update_one(
-        {'id': id}, {'$set': {'acknowledged_at': ack_at, 'completed_at': at, 'handover_notes': notes}}
+        return _with_status(row, progress)
+    if not row.get('acknowledged_at'):
+        raise HTTPException(409, 'Acknowledge the shift before handing it over.')
+    notes = body.handover_notes.strip()
+    remaining = progress['workstations'] - progress['inspected']
+    if remaining > 0 and len(notes) < 10:
+        raise HTTPException(
+            422,
+            f'{remaining} workstation(s) were not inspected. '
+            'Explain why in the handover note (at least 10 characters).',
+        )
+    summary = (
+        f'{progress["inspected"]}/{progress["workstations"]} workstations inspected · '
+        f'{progress["faults_logged"]} fault ticket(s) logged.'
     )
-    await db.reminders.update_one({'shift_id': id}, {'$set': {'acknowledged_at': ack_at}})
-    await audit(user, 'Shift completed', f'{row["lab_name"]} · Handover submitted', id)
+    at = stamp()
+    await db.shifts.update_one(
+        {'id': id, 'completed_at': None},
+        {'$set': {'completed_at': at, 'handover_notes': f'{summary} {notes}'.strip()}},
+    )
+    await audit(user, 'Shift completed', f'{row["lab_name"]} · {summary}', id)
     row = await db.shifts.find_one({'id': id}, {'_id': 0})
-    return {**row, 'status': shift_status(row)}
+    return _with_status(row, await shift_progress(row))
 
 
 @router.post('/shifts/{id}/cancel')

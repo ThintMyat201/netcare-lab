@@ -29,6 +29,36 @@ def stamp():
     return now().isoformat()
 
 
+DUTY_STATES = ('upcoming', 'awaiting_ack', 'missed', 'accepted', 'on_duty', 'handover_due', 'completed', 'cancelled')
+
+
+def duty_state(shift, at=None):
+    """Where a shift stands for its assistant: the one rule both modules use.
+
+    on_duty       acknowledged, not handed over, and the shift falls on today's campus day → may inspect
+    accepted      acknowledged ahead of a future day
+    handover_due  acknowledged on an earlier day but never handed over → may only hand over
+    awaiting_ack  started (or starts today) without acknowledgement
+    upcoming      a later day, not yet acknowledged
+    missed        ended without ever being acknowledged
+    completed / cancelled
+    """
+    at = at or now()
+    if shift.get('cancelled'):
+        return 'cancelled'
+    if shift.get('completed_at'):
+        return 'completed'
+    start, end = datetime.fromisoformat(shift['start']), datetime.fromisoformat(shift['end'])
+    day_start = at.astimezone(CAMPUS_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_end = day_start + timedelta(days=1)
+    today = start < day_end and end > day_start
+    if shift.get('acknowledged_at'):
+        return 'on_duty' if today else ('handover_due' if end <= day_start else 'accepted')
+    if end <= at:
+        return 'missed'
+    return 'awaiting_ack' if today else 'upcoming'
+
+
 def uid():
     return str(uuid.uuid4())
 
@@ -101,10 +131,12 @@ def with_scope(u):
 
 
 PERMS = {
-    # Administrators oversee and assign incidents; engineers do the hands-on start/resolve work ('tickets').
-    'admin': {'view', 'inventory', 'users', 'shifts', 'ack', 'incident', 'assign', 'simulate', 'audit', 'reports'},
-    'engineer': {'view', 'incident', 'tickets', 'simulate'},
-    'assistant': {'view', 'ack', 'checklist', 'incident'},
+    # Administrators plan, oversee and assign; they do no hands-on work (no 'ack', 'tickets' or 'remediate').
+    'admin': {'view', 'inventory', 'users', 'shifts', 'incident', 'assign', 'simulate', 'audit', 'reports'},
+    # Engineers work Tier 2 (network / AP) tickets and the network tools.
+    'engineer': {'view', 'incident', 'tickets', 'simulate', 'remediate'},
+    # Assistants work their shifts, inspect workstations and work Tier 1 (device) tickets.
+    'assistant': {'view', 'ack', 'checklist', 'incident', 'tickets'},
     'scheduler': {'maintain'},
 }
 

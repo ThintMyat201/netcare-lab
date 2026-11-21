@@ -47,19 +47,22 @@ Why this implementation exemplifies software engineering best practices:
 | Feature / Operational Domain | 🛠️ IT Assistant | 🌐 Network Engineer | ⚙️ Administrator |
 | :--- | :---: | :---: | :---: |
 | **Role-Tailored Dashboard & CSV/PDF Snapshot (`/`)** | ✅ | ✅ | ✅ |
-| **Acknowledge Duty Shifts & Submit Handover Notes (`/shifts`)** | ✅ | — | ✅ |
 | **Schedule, Assign & Cancel Staff Duty Roster (`/shifts`)** | — | — | ✅ |
-| **Execute 5-Point Workstation Checklists & Batch Verify (`/checklists`)** | ✅ | — | 👁️ View Only |
-| **Interactive 2D Lab Floor Workstation Readiness Map (`/checklists`)** | ✅ | — | 👁️ View Only |
+| **Acknowledge Own Shifts & Submit Handover (`/shifts`)** | ✅ (own only) | — | 👁️ Monitor |
+| **5-Point Workstation Inspections on an Acknowledged Shift (`/checklists`)** | ✅ (own labs) | — | 👁️ Audit View |
 | **Report Hardware or Network Fault Incidents (`/tickets`)** | ✅ | ✅ | ✅ |
-| **Triage, Investigate & Resolve Tier 1 / Tier 2 Tickets (`/tickets`)** | — | ✅ | ✅ |
+| **Work Tier 1 Device Tickets (start / resolve) (`/tickets`)** | ✅ (assigned to them) | — | — |
+| **Work Tier 2 Network / AP Tickets (start / resolve) (`/tickets`)** | — | ✅ (assigned to them) | — |
+| **View All Tickets & Assign / Reassign by Tier (`/tickets`)** | — | — | ✅ |
 | **Live Wireless AP Telemetry, 24h Traffic Charts & Alerts (`/monitoring`)** | — | ✅ | ✅ |
-| **Run Remote ICMP / PoE / 5GHz Diagnostics & Remediation (`/monitoring`)** | — | ✅ | ✅ |
-| **Trigger & Reset Network Fault Simulations (`/monitoring`)** | — | ✅ | ✅ |
+| **Remote Remediation: PoE Reboot / 5GHz Rebalance / Agent Restart (`/monitoring`)** | — | ✅ | — |
+| **Trigger & Reset Network Fault Simulations (demo) (`/monitoring`)** | — | ✅ | ✅ |
 | **Manage Hardware Inventory, VLANs & DHCP Reservations (`/assets`)** | — | — | ✅ |
 | **Manage Campus Locations, Buildings & Room Codes (`/locations`)** | — | — | ✅ |
 | **Provision Staff Accounts, Roles & Password Resets (`/users`)** | — | — | ✅ |
 | **View & Export SLA Reports and Activity Audit Logs (`/reports`, `/audit`)** | — | — | ✅ |
+
+See [`docs/ROLE_WORKFLOWS.md`](docs/ROLE_WORKFLOWS.md) for the end-to-end Shift → Inspection → Ticket workflow per role.
 
 ---
 

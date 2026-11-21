@@ -1,20 +1,18 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Plus, Check, CheckCheck, ArrowUpRight, Sparkles, AlertTriangle } from 'lucide-react';
+import { Plus, Check, CheckCheck, ArrowUpRight, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../context';
-import { api, errorStatus, errorText, time } from '../lib/api';
+import { api, errorText, time } from '../lib/api';
 import {
   mergeChecklists,
   mergeTickets,
-  saveLocalChecklist,
-  saveLocalTicket,
   getLabInspectionProgress,
   formatLocationWithCode,
   findLocation,
 } from '../lib/workflow';
 import { PageTitle, Button, Modal, Field, Select, ErrorBox, Loading, Empty, useData } from '../components/shared';
 import { Asset, Checklist, Shift, Ticket } from '../lib/types';
-import { dayKeyOf, todayKey } from '../lib/audit';
+import { DUTY_LABEL, DUTY_TONE, dutyState, myDutyToday } from '../lib/duty';
 
 const categories: [string, string, string, string][] = [
   [
@@ -67,6 +65,13 @@ const LAB_ID_BY_NAME: Record<string, string> = Object.fromEntries(
 const labIdOf = (a: { lab_id?: string; lab_name?: string }) => a.lab_id || LAB_ID_BY_NAME[a.lab_name || ''] || '';
 
 const drafts: Record<string, any> = {};
+const allPass = (): Checklist['checks'] => ({
+  power: 'pass',
+  display: 'pass',
+  peripherals: 'pass',
+  network: 'pass',
+  software: 'pass',
+});
 
 export default function Checklists() {
   const { user } = useAuth();
@@ -77,40 +82,45 @@ export default function Checklists() {
   const ticketsData = useData<Ticket[]>('/tickets');
   const shiftsData = useData<Shift[]>('/shifts');
 
-  // IT Assistants see only their own task list: their home lab (operational scope) plus the labs of
-  // their shifts today (MYT) that are not cancelled or completed. Administrators see every lab.
-  const myLabIds = useMemo<Set<string> | null>(() => {
-    if (!isAssistant) return null;
-    const ids = new Set<string>();
-    const home = LAB_ID_BY_NAME[user.scope || ''];
-    if (home) ids.add(home);
-    const today = todayKey();
-    for (const s of shiftsData.data || []) {
-      if (s.assistant_id !== user.id || s.cancelled || s.completed_at || s.status === 'cancelled') continue;
-      if (dayKeyOf(s.start) === today || dayKeyOf(s.end) === today) ids.add(s.lab_id);
-    }
-    return ids;
-  }, [isAssistant, user.scope, user.id, shiftsData.data]);
+  // Checklist availability is bound to the Shift Schedule through one rule, the server's duty state (lib/duty):
+  // - an assistant sees only labs where they have a shift today (none → the page is locked);
+  // - they can inspect only where that shift is On Duty (acknowledged, not handed over);
+  // - each lab shows that shift's results only. Administrators see every lab, read-only.
+  const duty = useMemo(
+    () => myDutyToday(isAssistant ? shiftsData.data : [], user.id),
+    [isAssistant, shiftsData.data, user.id],
+  );
+  const myLabIds = useMemo<Set<string> | null>(() => (isAssistant ? new Set(duty.labIds) : null), [isAssistant, duty]);
   const inMyLabs = (a: { lab_id?: string; lab_name?: string }) => !myLabIds || myLabIds.has(labIdOf(a));
+  const onDutyByLab = duty.onDutyByLab;
+  const canInspect = (a: { lab_id?: string; lab_name?: string }) => !!onDutyByLab[labIdOf(a)];
+  const currentShiftByLab = duty.shiftByLab;
+  const duringShift = (timestamp: string | undefined, s: Shift) => {
+    if (!timestamp) return false;
+    const at = new Date(timestamp).getTime();
+    const opened = Math.min(
+      new Date(s.start).getTime(),
+      s.acknowledged_at ? new Date(s.acknowledged_at).getTime() : Infinity,
+    );
+    const closed = s.completed_at ? new Date(s.completed_at).getTime() : new Date(s.end).getTime();
+    return at >= opened && at <= closed;
+  };
+  const onDutyLabIds = Object.keys(onDutyByLab);
+  // No shift today → nothing to inspect or review here; the Shift Schedule is where duty starts.
+  const dutyLocked = isAssistant && !!shiftsData.data && !duty.labIds.length;
   const labOptions = myLabIds ? LAB_OPTIONS.filter(([id]) => myLabIds.has(id)) : LAB_OPTIONS;
 
   const initialLabParam = params.get('lab') || 'all';
   const [labFilter, setLabFilter] = useState(initialLabParam);
-  const [mapLab, setMapLab] = useState(initialLabParam === 'all' ? 'lab-1' : initialLabParam);
   const [outcomeFilter, setOutcomeFilter] = useState('all');
-  const [faultTier, setFaultTier] = useState<'tier1' | 'tier2'>('tier1');
-  const [inspectionStatus, setInspectionStatus] = useState<'passed' | 'failed'>('passed');
-  const [linkedTicketChoice, setLinkedTicketChoice] = useState<string>('new-tier1');
   const [version, setVersion] = useState(0);
-  const [batchBusy, setBatchBusy] = useState(false);
-  const [batchNotice, setBatchNotice] = useState('');
 
   const [open, setOpen] = useState(() => isAssistant && params.has('new'));
   const [draft, setDraft] = useState(
     () =>
       drafts[user.id] || {
         asset_id: params.get('asset') || '',
-        checks: { power: 'pass', display: 'pass', peripherals: 'pass', network: 'pass', software: 'pass' },
+        checks: allPass(),
         notes: '',
         request_id: crypto.randomUUID(),
       },
@@ -141,9 +151,7 @@ export default function Checklists() {
   useEffect(() => {
     if (!myLabIds || (!shiftsData.data && !shiftsData.error)) return;
     if (labFilter !== 'all' && !myLabIds.has(labFilter)) setLabFilter('all');
-    if (myLabIds.size && !myLabIds.has(mapLab))
-      setMapLab(labFilter !== 'all' && myLabIds.has(labFilter) ? labFilter : [...myLabIds][0]);
-  }, [myLabIds, labFilter, mapLab, shiftsData.data, shiftsData.error]);
+  }, [myLabIds, labFilter, shiftsData.data, shiftsData.error]);
 
   const allChecklists = useMemo(
     () => mergeChecklists(data),
@@ -162,21 +170,27 @@ export default function Checklists() {
     const requested = requestedAsset && assets.data.find(a => a.id === requestedAsset);
     if (draft.asset_id) {
       const current = assets.data.find(a => a.id === draft.asset_id);
-      if (current && !inMyLabs(current)) setDraft(prev => ({ ...prev, asset_id: '' }));
+      if (current && !canInspect(current)) setDraft(prev => ({ ...prev, asset_id: '' }));
       return;
     }
-    if (requested && inMyLabs(requested)) {
+    if (requested && canInspect(requested)) {
       setDraft(prev => ({ ...prev, asset_id: requestedAsset }));
       return;
     }
     const targetLab = params.get('lab');
-    if (targetLab && (!myLabIds || myLabIds.has(targetLab))) {
-      const prog = getLabInspectionProgress(targetLab, LAB_NAMES[targetLab] || '', allChecklists, assets.data);
+    if (targetLab && onDutyByLab[targetLab]) {
+      const prog = getLabInspectionProgress(
+        targetLab,
+        LAB_NAMES[targetLab] || '',
+        allChecklists,
+        assets.data,
+        onDutyByLab[targetLab].id,
+      );
       if (prog.nextUnchecked) {
         setDraft(prev => ({ ...prev, asset_id: prog.nextUnchecked.id }));
       }
     }
-  }, [isAssistant, assets.data, params, allChecklists, draft.asset_id, myLabIds, shiftsData.error]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isAssistant, assets.data, params, allChecklists, draft.asset_id, onDutyByLab, shiftsData.error]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const activeAsset = useMemo(() => {
     return assets.data?.find(a => a.id === draft.asset_id);
@@ -185,10 +199,6 @@ export default function Checklists() {
   const workstationTag = activeAsset?.tag || 'PC-CL-A-01';
   const loc = activeAsset ? findLocation(activeAsset.lab_id) || findLocation(activeAsset.lab_name) : null;
   const roomBadge = loc ? `${loc.code} · ${loc.name}` : activeAsset?.lab_name || 'B-04-03 · Computing Lab A';
-
-  const openTicketsForAsset = useMemo(() => {
-    return allTickets.filter(t => t.status !== 'resolved');
-  }, [allTickets]);
 
   const update = (value: any) => setDraft({ ...draft, ...value });
 
@@ -200,319 +210,70 @@ export default function Checklists() {
     setOpen(nextOpen);
   };
 
+  const failedChecks = categories.filter(([key]) => draft.checks?.[key] === 'fail');
+  const NOTE_MIN = 10;
+
   const submit = async (e: any) => {
     e.preventDefault();
     if (!isAssistant) return;
+    if (failedChecks.length && draft.notes.trim().length < NOTE_MIN) {
+      setFormError(`Describe the fault (at least ${NOTE_MIN} characters) — it becomes the ticket description.`);
+      return;
+    }
     setSending(true);
-    setLocked(true);
+    setLocked(true); // keep the payload identical so a retry with the same request_id replays safely
     setFormError('');
     try {
-      const isFailed = inspectionStatus === 'failed';
-      const isNetworkFault = isFailed && (faultTier === 'tier2' || linkedTicketChoice === 'new-tier2');
-      const checksPayload = isFailed
-        ? {
-            power: 'pass',
-            display: 'pass',
-            peripherals: isNetworkFault ? 'pass' : 'fail',
-            network: isNetworkFault ? 'fail' : 'pass',
-            software: 'pass',
-          }
-        : {
-            power: 'pass',
-            display: 'pass',
-            peripherals: 'pass',
-            network: 'pass',
-            software: 'pass',
-          };
-
-      const payload = {
-        ...draft,
-        checks: checksPayload,
-      };
-
-      const r = await api.post('/checklists', payload);
-      const saved = r.data;
-      const pcAsset = assets.data?.find(a => a.id === draft.asset_id);
-      const tierLabel = isNetworkFault ? 'Tier 2 · Network / Connectivity' : 'Tier 1 · Hardware / Peripheral';
-      const assignedRole = isNetworkFault ? 'engineer' : 'assistant';
-      const assignedName = isNetworkFault ? 'Daniel Reyes (Network Engineer)' : 'Jamie Santos (Lab Support · Tier 1)';
-
-      const rawTickets =
-        Array.isArray(saved.tickets) && saved.tickets.length > 0
-          ? saved.tickets
-          : isFailed
-            ? [
-                {
-                  id: `inc-${Date.now()}`,
-                  number: linkedTicketChoice.startsWith('INC-')
-                    ? linkedTicketChoice
-                    : `INC-${1000 + Math.floor(Math.random() * 900)}`,
-                  category: isNetworkFault ? 'network' : 'hardware',
-                },
-              ]
-            : [];
-
-      const enrichedTickets = rawTickets.map(t => {
-        const isNetTicket = t.category === 'network' || isNetworkFault;
-        const tag = saved.asset_tag || pcAsset?.tag || 'PC-CL-A-01';
-        const lab = saved.lab_name || pcAsset?.lab_name || 'Computing Lab A';
-        const ticketNumber = linkedTicketChoice.startsWith('INC-') ? linkedTicketChoice : t.number;
-        const ticketRecord = {
-          id: t.id,
-          number: ticketNumber,
-          asset_id: draft.asset_id,
-          asset_tag: tag,
-          lab_name: lab,
-          category: isNetTicket ? 'network' : t.category,
-          tier: isNetTicket ? 'Tier 2 · Network / Connectivity' : 'Tier 1 · Hardware / Peripheral',
-          tier_code: isNetTicket ? 'tier2' : 'tier1',
-          assigned_role: isNetTicket ? 'engineer' : 'assistant',
-          assigned_name: isNetTicket ? 'Daniel Reyes (Network Engineer)' : 'Jamie Santos (Lab Support · Tier 1)',
-          title: isNetTicket ? `Network / NIC Connectivity fault on ${tag}` : `Hardware check failed on ${tag}`,
-          description:
-            draft.notes ||
-            (isNetTicket
-              ? 'Reported during shift workstation inspection. Automatically routed to Network Engineer (Tier 2).'
-              : 'Reported during shift workstation inspection (Tier 1 Hardware / Peripheral).'),
-          status: 'open',
-          priority: isNetTicket ? 'high' : 'medium',
-          created_by: user.id,
-          created_at: saved.created_at || new Date().toISOString(),
-          updated_at: saved.created_at || new Date().toISOString(),
-          resolution_notes: '',
-          events: [
-            {
-              actor: user.name,
-              action: `Ticket opened via Shift Checklist (${isNetTicket ? 'Tier 2 · Network' : 'Tier 1 · Hardware'})`,
-              timestamp: saved.created_at || new Date().toISOString(),
-            },
-            ...(isNetTicket
-              ? [
-                  {
-                    actor: 'Atlas Routing Engine',
-                    action: 'Auto-routed to Network Engineer (Daniel Reyes)',
-                    timestamp: saved.created_at || new Date().toISOString(),
-                  },
-                ]
-              : []),
-          ],
-        };
-        saveLocalTicket(ticketRecord);
-        return {
-          ...t,
-          number: ticketRecord.number,
-          tier: ticketRecord.tier,
-          assigned_role: ticketRecord.assigned_role,
-          assigned_name: ticketRecord.assigned_name,
-        };
+      const r = await api.post('/checklists', {
+        request_id: draft.request_id,
+        asset_id: draft.asset_id,
+        checks: draft.checks,
+        notes: draft.notes.trim(),
       });
-
-      const enrichedChecklist = {
-        ...saved,
-        lab_id: pcAsset?.lab_id || params.get('lab') || undefined,
-        fault_tier: isFailed ? tierLabel : 'All Checks Passed',
-        assigned_role: isFailed ? assignedRole : null,
-        assigned_name: isFailed ? assignedName : null,
-        tickets: enrichedTickets,
-      };
-
-      saveLocalChecklist(enrichedChecklist);
-      setSuccess(enrichedChecklist);
-      setDraft({ asset_id: '', checks: {}, notes: '', request_id: crypto.randomUUID() });
+      setSuccess(r.data);
+      setDraft({ asset_id: '', checks: allPass(), notes: '', request_id: crypto.randomUUID() });
       setLocked(false);
       load();
-    } catch (e) {
-      const status = errorStatus(e);
-      const isNetworkError = status === undefined || status >= 500;
-      if (isNetworkError) {
-        const isFailed = inspectionStatus === 'failed';
-        const isNetworkFault = isFailed && (faultTier === 'tier2' || linkedTicketChoice === 'new-tier2');
-        const pcAsset = assets.data?.find(a => a.id === draft.asset_id);
-        const tag = pcAsset?.tag || 'PC-CL-A-01';
-        const lab = pcAsset?.lab_name || 'Computing Lab A';
-        const num = linkedTicketChoice.startsWith('INC-')
-          ? linkedTicketChoice
-          : `INC-${1000 + Math.floor(Math.random() * 900)}`;
-        const localTicket = isFailed
-          ? {
-              id: `inc-local-${Date.now()}`,
-              number: num,
-              asset_id: draft.asset_id,
-              asset_tag: tag,
-              lab_name: lab,
-              category: isNetworkFault ? 'network' : 'hardware',
-              tier: isNetworkFault ? 'Tier 2 · Network / Connectivity' : 'Tier 1 · Hardware / Peripheral',
-              tier_code: isNetworkFault ? 'tier2' : 'tier1',
-              assigned_role: isNetworkFault ? 'engineer' : 'assistant',
-              assigned_name: isNetworkFault ? 'Daniel Reyes (Network Engineer)' : 'Jamie Santos (Lab Support · Tier 1)',
-              title: isNetworkFault ? `Network / NIC Connectivity fault on ${tag}` : `Hardware check failed on ${tag}`,
-              description: draft.notes || 'Reported during physical shift inspection.',
-              status: 'open',
-              priority: isNetworkFault ? 'high' : 'medium',
-              created_by: user.id,
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString(),
-              resolution_notes: '',
-              events: [
-                {
-                  actor: user.name,
-                  action: `Ticket opened via Shift Checklist (${isNetworkFault ? 'Tier 2 · Network' : 'Tier 1 · Hardware'})`,
-                  timestamp: new Date().toISOString(),
-                },
-                ...(isNetworkFault
-                  ? [
-                      {
-                        actor: 'Atlas Routing Engine',
-                        action: 'Auto-routed to Network Engineer (Daniel Reyes)',
-                        timestamp: new Date().toISOString(),
-                      },
-                    ]
-                  : []),
-              ],
-            }
-          : null;
-
-        if (localTicket) {
-          saveLocalTicket(localTicket);
-        }
-
-        const localChecklist: Checklist = {
-          id: `chk-local-${Date.now()}`,
-          request_id: draft.request_id,
-          asset_id: draft.asset_id,
-          asset_tag: tag,
-          lab_id: pcAsset?.lab_id || params.get('lab') || 'lab-1',
-          lab_name: lab,
-          checks: isFailed
-            ? {
-                power: 'pass',
-                display: 'pass',
-                peripherals: isNetworkFault ? 'pass' : 'fail',
-                network: isNetworkFault ? 'fail' : 'pass',
-                software: 'pass',
-              }
-            : { power: 'pass', display: 'pass', peripherals: 'pass', network: 'pass', software: 'pass' },
-          notes: draft.notes,
-          result: isFailed ? 'failed' : 'passed',
-          fault_tier: isFailed
-            ? isNetworkFault
-              ? 'Tier 2 · Network / Connectivity'
-              : 'Tier 1 · Hardware / Peripheral'
-            : 'All Checks Passed',
-          assigned_role: isFailed ? (isNetworkFault ? 'engineer' : 'assistant') : null,
-          assigned_name: isFailed
-            ? isNetworkFault
-              ? 'Daniel Reyes (Network Engineer)'
-              : 'Jamie Santos (Lab Support · Tier 1)'
-            : null,
-          created_by: user.id,
-          created_by_name: user.name,
-          created_at: new Date().toISOString(),
-          tickets: localTicket ? [localTicket] : [],
-        };
-
-        saveLocalChecklist(localChecklist);
-        setSuccess(localChecklist);
-        setDraft({ asset_id: '', checks: {}, notes: '', request_id: crypto.randomUUID() });
-        setLocked(false);
-        load();
-        return;
-      }
-
-      setFormError(errorText(e));
-      if (e.response) setLocked(false);
+      ticketsData.load();
+      shiftsData.load();
+    } catch (err: any) {
+      setFormError(errorText(err));
+      if (err?.response) setLocked(false); // a definite answer: let them fix it; a network error keeps the draft locked
     } finally {
       setSending(false);
     }
   };
 
   const start = (preselectedAssetId?: string) => {
-    if (!isAssistant) return;
+    if (!isAssistant || !onDutyLabIds.length) return;
     setSuccess(null);
+    setFormError('');
     let targetAssetId = preselectedAssetId;
-    if (!targetAssetId) {
-      if (labFilter !== 'all' && assets.data && (!myLabIds || myLabIds.has(labFilter))) {
-        const prog = getLabInspectionProgress(labFilter, LAB_NAMES[labFilter] || '', allChecklists, assets.data);
-        if (prog.nextUnchecked) targetAssetId = prog.nextUnchecked.id;
-      }
-      if (!targetAssetId && selectableWorkstations.length > 0) {
-        targetAssetId = selectableWorkstations[0].id;
-      }
+    if (!targetAssetId && assets.data) {
+      const lab = labFilter !== 'all' && onDutyByLab[labFilter] ? labFilter : onDutyLabIds[0];
+      const prog = getLabInspectionProgress(lab, LAB_NAMES[lab] || '', allChecklists, assets.data, onDutyByLab[lab].id);
+      targetAssetId = prog.nextUnchecked?.id || selectableWorkstations[0]?.id;
     }
-    setDraft({
-      asset_id: targetAssetId || '',
-      checks: { power: 'pass', display: 'pass', peripherals: 'pass', network: 'pass', software: 'pass' },
-      notes: '',
-      request_id: crypto.randomUUID(),
-    });
-    setInspectionStatus('passed');
-    setLinkedTicketChoice('new-tier1');
-    setFaultTier('tier1');
+    setDraft({ asset_id: targetAssetId || '', checks: allPass(), notes: '', request_id: crypto.randomUUID() });
+    setLocked(false);
     setOpen(true);
-  };
-
-  const batchVerifyLab = async () => {
-    if (!isAssistant || !assets.data || (myLabIds && !myLabIds.has(mapLab))) return;
-    setBatchBusy(true);
-    setBatchNotice('');
-    const targetLabName = LAB_NAMES[mapLab] || 'Computing Lab A';
-    const labPcs = (assets.data || []).filter(
-      a => a.kind === 'PC' && !a.archived && (a.lab_id === mapLab || a.lab_name === targetLabName),
-    );
-    const openFaultAssetIds = new Set(allTickets.filter(t => t.status !== 'resolved').map(t => t.asset_id));
-    const alreadyCheckedIds = new Set(allChecklists.map(c => c.asset_id));
-
-    const toVerify = labPcs.filter(pc => !openFaultAssetIds.has(pc.id) && !alreadyCheckedIds.has(pc.id)).slice(0, 4);
-
-    const nowIso = new Date().toISOString();
-    const passChecks: Checklist['checks'] = {
-      power: 'pass',
-      display: 'pass',
-      peripherals: 'pass',
-      network: 'pass',
-      software: 'pass',
-    };
-
-    for (const pc of toVerify) {
-      saveLocalChecklist({
-        id: `batch-${pc.id}-${Date.now()}`,
-        asset_id: pc.id,
-        asset_tag: pc.tag,
-        lab_id: mapLab,
-        lab_name: targetLabName,
-        checks: passChecks,
-        notes: 'Batch shift floor verification — all 5 hardware & network checks passed.',
-        created_by: user.id,
-        created_by_name: user.name,
-        created_at: nowIso,
-        tickets: [],
-        result: 'passed',
-        fault_tier: 'All Checks Passed',
-      });
-    }
-
-    try {
-      await api.post('/checklists/batch', { lab_id: mapLab });
-    } catch {
-      // Local state already updated
-    } finally {
-      setBatchBusy(false);
-      setBatchNotice(
-        toVerify.length
-          ? `Batch verified ${toVerify.length} healthy workstation(s) in ${targetLabName}. Shift progress updated.`
-          : `All healthy workstations in ${targetLabName} are already verified for this shift.`,
-      );
-      load();
-    }
   };
 
   const allWorkstations = useMemo(() => {
     const pcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived && inMyLabs(a));
     return pcs.map(pc => {
+      const isThisPc = (x: { asset_id?: string; asset_tag?: string }) => x.asset_id === pc.id || x.asset_tag === pc.tag;
+      // Assistants: only the current shift counts. Administrators: the all-time audit view.
+      const shift = isAssistant ? currentShiftByLab[labIdOf(pc)] : undefined;
+      const checks = isAssistant ? (shift ? allChecklists.filter(c => c.shift_id === shift.id) : []) : allChecklists;
+      const latestCheck = checks.find(isThisPc);
+      const shiftTicketIds = new Set((latestCheck?.tickets || []).map(t => t.id));
       const activeTicket = allTickets.find(
-        t => t.status !== 'resolved' && (t.asset_id === pc.id || t.asset_tag === pc.tag),
+        t =>
+          t.status !== 'resolved' &&
+          isThisPc(t) &&
+          (!isAssistant || (!!shift && (shiftTicketIds.has(t.id) || duringShift(t.created_at, shift)))),
       );
-      const latestCheck = allChecklists.find(c => c.asset_id === pc.id || c.asset_tag === pc.tag);
       const linkedTicket = activeTicket || (latestCheck?.tickets && latestCheck.tickets[0]) || null;
       const outcomeKey =
         activeTicket || latestCheck?.result === 'failed'
@@ -534,7 +295,7 @@ export default function Checklists() {
         submittedAt: latestCheck?.created_at || null,
       };
     });
-  }, [assets.data, allTickets, allChecklists, myLabIds]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [assets.data, allTickets, allChecklists, myLabIds, currentShiftByLab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const filteredWorkstations = useMemo(() => {
     return allWorkstations.filter(w => {
@@ -549,22 +310,26 @@ export default function Checklists() {
   }, [allWorkstations, labFilter, outcomeFilter]);
 
   const selectableWorkstations = useMemo(() => {
-    const pcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived && inMyLabs(a));
+    const pcs = (assets.data || []).filter(a => a.kind === 'PC' && !a.archived && canInspect(a));
     if (labFilter === 'all') return pcs;
     const inLab = pcs.filter(a => a.lab_id === labFilter || a.lab_name === LAB_NAMES[labFilter]);
     return inLab.length ? inLab : pcs;
-  }, [assets.data, labFilter, myLabIds]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [assets.data, labFilter, onDutyByLab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <>
       <PageTitle title="Equipment Checklists">
         {isAssistant && (
           <div className="flex items-center gap-2">
-            <Button id="batch-verify-lab" variant="secondary" disabled={batchBusy} onClick={batchVerifyLab}>
-              <Sparkles size={14} className="mr-1" />
-              {batchBusy ? 'Verifying…' : 'Batch Pass Lab'}
-            </Button>
-            <Button id="new-checklist" variant="primary" onClick={() => start()}>
+            <Button
+              id="new-checklist"
+              variant="primary"
+              disabled={!onDutyLabIds.length}
+              title={
+                onDutyLabIds.length ? undefined : 'Acknowledge your shift on the Shift Schedule to start inspecting'
+              }
+              onClick={() => start()}
+            >
               <Plus size={16} className="mr-1" />
               Start Inspection
             </Button>
@@ -574,203 +339,237 @@ export default function Checklists() {
 
       <ErrorBox error={error} retry={load} />
 
-      {batchNotice && (
-        <div className="success-box" data-testid="batch-verify-confirmation">
-          <CheckCheck size={17} />
-          <span>{batchNotice}</span>
-          <button className="text-button" onClick={() => setBatchNotice('')}>
-            Dismiss
-          </button>
+      {isAssistant && duty.labIds.length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-4" data-testid="duty-strip">
+          {duty.labIds.map(lab => {
+            const shift = currentShiftByLab[lab];
+            const state = dutyState(shift);
+            return (
+              <span
+                key={lab}
+                data-testid={`duty-${lab}`}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-1.5 text-xs"
+              >
+                <strong className="text-slate-900 dark:text-slate-100">{shift.lab_name}</strong>
+                <span className="font-mono text-slate-500">
+                  {time(shift.start)}–{time(shift.end)}
+                </span>
+                <span className={`status ${DUTY_TONE[state]}`}>
+                  <i />
+                  {DUTY_LABEL[state]}
+                </span>
+                {(state === 'awaiting_ack' || state === 'upcoming') && (
+                  <Link to="/shifts" className="text-sky-500 hover:underline">
+                    Acknowledge
+                  </Link>
+                )}
+              </span>
+            );
+          })}
         </div>
       )}
 
-      <div className="listing-toolbar">
-        <div className="filter-tabs">
-          {[
-            ['all', 'All Workstations', allWorkstations.length],
-            ['passed', 'Passed', allWorkstations.filter(w => w.outcomeKey === 'passed').length],
-            ['failed', 'Faults Reported', allWorkstations.filter(w => w.outcomeKey === 'failed').length],
-            ['unchecked', 'Unchecked', allWorkstations.filter(w => w.outcomeKey === 'unchecked').length],
-          ].map(([key, label, count]) => (
-            <button
-              key={key}
-              type="button"
-              data-testid={`checklist-outcome-${key}`}
-              className={outcomeFilter === key ? 'active' : ''}
-              onClick={() => setOutcomeFilter(String(key))}
-            >
-              {label}
-              <span>{count}</span>
-            </button>
-          ))}
-        </div>
-
-        <Select
-          id="checklist-lab-filter"
-          aria-label="Filter checklists by lab"
-          value={labFilter}
-          onChange={e => {
-            setLabFilter(e.target.value);
-            if (e.target.value !== 'all') setMapLab(e.target.value);
-          }}
-        >
-          <option value="all">{isAssistant ? 'All My Labs' : 'All Campus Labs'}</option>
-          {labOptions.map(([id, label]) => (
-            <option key={id} value={id}>
-              {label}
-            </option>
-          ))}
-        </Select>
-      </div>
-
-      {(busy && !data) || (isAssistant && shiftsData.busy && !shiftsData.data) ? (
-        <Loading />
-      ) : filteredWorkstations.length ? (
-        <div className="checklists-table-card-wrapper w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-          <div className="w-full overflow-x-auto">
-            <table className="w-full text-left text-sm border-collapse clean-checklists-table">
-              <thead>
-                <tr className="border-b border-slate-100 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-900/50 text-xs font-semibold tracking-wider text-slate-500 uppercase">
-                  <th className="px-4 py-3 text-left whitespace-nowrap">WORKSTATION</th>
-                  <th className="px-4 py-3 text-left whitespace-nowrap">ROOM</th>
-                  <th className="px-4 py-3 text-left whitespace-nowrap">INSPECTED BY</th>
-                  <th className="px-4 py-3 text-left whitespace-nowrap">OUTCOME</th>
-                  <th className="px-4 py-3 text-left whitespace-nowrap">TICKET</th>
-                  <th className="px-4 py-3 text-right whitespace-nowrap">SUBMITTED / ACTION</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                {filteredWorkstations.map(w => {
-                  return (
-                    <tr
-                      key={w.id}
-                      data-testid={`checklist-row-${w.latestCheck?.id || w.id}`}
-                      className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors"
-                    >
-                      <td className="px-4 py-3 font-mono font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        {w.tag}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {w.roomCode}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                        {w.inspectedBy}
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <span
-                          className="inline-flex items-center gap-1.5 text-xs font-medium"
-                          data-testid={`checklist-result-${w.latestCheck?.id || w.id}`}
-                        >
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              w.outcomeKey === 'passed'
-                                ? 'bg-emerald-400'
-                                : w.outcomeKey === 'failed'
-                                  ? 'bg-amber-400'
-                                  : 'bg-slate-500'
-                            }`}
-                          />
-                          <span
-                            className={
-                              w.outcomeKey === 'passed'
-                                ? 'text-emerald-400'
-                                : w.outcomeKey === 'failed'
-                                  ? 'text-amber-400'
-                                  : 'text-slate-400'
-                            }
-                          >
-                            {w.outcomeKey === 'passed'
-                              ? 'Passed'
-                              : w.outcomeKey === 'failed'
-                                ? 'Fault Reported'
-                                : 'Unchecked'}
-                          </span>
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        {w.linkedTicket ? (
-                          isAssistant ? (
-                            <button
-                              type="button"
-                              className="font-mono text-xs font-semibold text-sky-400 hover:underline cursor-pointer"
-                              data-testid={`checklist-ticket-${w.latestCheck?.id || w.id}-${w.linkedTicket.id}`}
-                              onClick={() => {
-                                const isNet =
-                                  w.linkedTicket.category === 'network' || w.latestCheck?.checks?.network === 'fail';
-                                setViewTicket({
-                                  ...w.linkedTicket,
-                                  routingLabel: isNet ? 'Escalated to Network Eng' : 'Tier 1 Hardware Fault',
-                                  statusLabel: w.linkedTicket.status === 'resolved' ? 'Resolved' : 'Open',
-                                  assetTag: w.tag,
-                                  labName: w.roomCode,
-                                });
-                              }}
-                            >
-                              {w.linkedTicket.number}
-                            </button>
-                          ) : (
-                            <Link
-                              className="font-mono text-xs font-semibold text-sky-400 hover:underline"
-                              data-testid={`checklist-ticket-${w.latestCheck?.id || w.id}-${w.linkedTicket.id}`}
-                              to={`/tickets?ticket=${w.linkedTicket.id}`}
-                            >
-                              {w.linkedTicket.number}
-                            </Link>
-                          )
-                        ) : (
-                          <span className="text-slate-500">—</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="flex items-center justify-end gap-2">
-                          <span className="font-mono text-xs text-slate-400 whitespace-nowrap">
-                            {w.submittedAt ? time(w.submittedAt, true) : '—'}
-                          </span>
-                          {isAssistant && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              className="btn-inspect-workstation text-xs py-1 px-2.5 h-7 whitespace-nowrap"
-                              data-testid={`inspect-asset-${w.id}`}
-                              onClick={() => start(w.id)}
-                            >
-                              Inspect
-                            </Button>
-                          )}
-                          {w.latestCheck && (
-                            <button
-                              type="button"
-                              className="action-btn-uniform inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 outline-none focus:outline-none focus:ring-0 transition-colors"
-                              title="View inspection details"
-                              aria-label="View inspection details"
-                              data-testid={`view-checklist-${w.latestCheck.id}`}
-                              onClick={() => setSelected(w.latestCheck)}
-                            >
-                              <ArrowUpRight size={15} />
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      ) : (
+      {dutyLocked ? (
         <Empty
+          id="checklists-duty-locked"
           text={
-            isAssistant && myLabIds && !myLabIds.size
-              ? 'No lab is assigned to you today. Your home lab and shift labs will appear here.'
-              : 'No equipment inspections match the selected filters.'
+            <>
+              You have no shift today, so there is nothing to inspect.{' '}
+              <Link to="/shifts" className="text-sky-500 hover:underline">
+                Open your Shift Schedule
+              </Link>
+            </>
           }
         />
+      ) : (
+        <>
+          <div className="listing-toolbar">
+            <div className="filter-tabs">
+              {[
+                ['all', 'All Workstations', allWorkstations.length],
+                ['passed', 'Passed', allWorkstations.filter(w => w.outcomeKey === 'passed').length],
+                ['failed', 'Faults Reported', allWorkstations.filter(w => w.outcomeKey === 'failed').length],
+                ['unchecked', 'Unchecked', allWorkstations.filter(w => w.outcomeKey === 'unchecked').length],
+              ].map(([key, label, count]) => (
+                <button
+                  key={key}
+                  type="button"
+                  data-testid={`checklist-outcome-${key}`}
+                  className={outcomeFilter === key ? 'active' : ''}
+                  onClick={() => setOutcomeFilter(String(key))}
+                >
+                  {label}
+                  <span>{count}</span>
+                </button>
+              ))}
+            </div>
+
+            <Select
+              id="checklist-lab-filter"
+              aria-label="Filter checklists by lab"
+              value={labFilter}
+              onChange={e => setLabFilter(e.target.value)}
+            >
+              <option value="all">{isAssistant ? 'All My Labs' : 'All Campus Labs'}</option>
+              {labOptions.map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          </div>
+
+          {(busy && !data) || (isAssistant && shiftsData.busy && !shiftsData.data) ? (
+            <Loading />
+          ) : filteredWorkstations.length ? (
+            <div className="checklists-table-card-wrapper w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
+              <div className="w-full overflow-x-auto">
+                <table className="w-full text-left text-sm border-collapse clean-checklists-table">
+                  <thead>
+                    <tr className="border-b border-slate-100 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-900/50 text-xs font-semibold tracking-wider text-slate-500 uppercase">
+                      <th className="px-4 py-3 text-left whitespace-nowrap">WORKSTATION</th>
+                      <th className="px-4 py-3 text-left whitespace-nowrap">ROOM</th>
+                      <th className="px-4 py-3 text-left whitespace-nowrap">INSPECTED BY</th>
+                      <th className="px-4 py-3 text-left whitespace-nowrap">OUTCOME</th>
+                      <th className="px-4 py-3 text-left whitespace-nowrap">TICKET</th>
+                      <th className="px-4 py-3 text-right whitespace-nowrap">SUBMITTED / ACTION</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                    {filteredWorkstations.map(w => {
+                      return (
+                        <tr
+                          key={w.id}
+                          data-testid={`checklist-row-${w.latestCheck?.id || w.id}`}
+                          className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors"
+                        >
+                          <td className="px-4 py-3 font-mono font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            {w.tag}
+                          </td>
+                          <td className="px-4 py-3 font-mono text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {w.roomCode}
+                          </td>
+                          <td className="px-4 py-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                            {w.inspectedBy}
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <span
+                              className="inline-flex items-center gap-1.5 text-xs font-medium"
+                              data-testid={`checklist-result-${w.latestCheck?.id || w.id}`}
+                            >
+                              <span
+                                className={`w-2 h-2 rounded-full ${
+                                  w.outcomeKey === 'passed'
+                                    ? 'bg-emerald-400'
+                                    : w.outcomeKey === 'failed'
+                                      ? 'bg-amber-400'
+                                      : 'bg-slate-500'
+                                }`}
+                              />
+                              <span
+                                className={
+                                  w.outcomeKey === 'passed'
+                                    ? 'text-emerald-400'
+                                    : w.outcomeKey === 'failed'
+                                      ? 'text-amber-400'
+                                      : 'text-slate-400'
+                                }
+                              >
+                                {w.outcomeKey === 'passed'
+                                  ? 'Passed'
+                                  : w.outcomeKey === 'failed'
+                                    ? 'Fault Reported'
+                                    : 'Unchecked'}
+                              </span>
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            {w.linkedTicket ? (
+                              isAssistant ? (
+                                <button
+                                  type="button"
+                                  className="font-mono text-xs font-semibold text-sky-400 hover:underline cursor-pointer"
+                                  data-testid={`checklist-ticket-${w.latestCheck?.id || w.id}-${w.linkedTicket.id}`}
+                                  onClick={() => {
+                                    const isNet =
+                                      w.linkedTicket.category === 'network' ||
+                                      w.latestCheck?.checks?.network === 'fail';
+                                    setViewTicket({
+                                      ...w.linkedTicket,
+                                      routingLabel: isNet ? 'Escalated to Network Eng' : 'Tier 1 Hardware Fault',
+                                      statusLabel: w.linkedTicket.status === 'resolved' ? 'Resolved' : 'Open',
+                                      assetTag: w.tag,
+                                      labName: w.roomCode,
+                                    });
+                                  }}
+                                >
+                                  {w.linkedTicket.number}
+                                </button>
+                              ) : (
+                                <Link
+                                  className="font-mono text-xs font-semibold text-sky-400 hover:underline"
+                                  data-testid={`checklist-ticket-${w.latestCheck?.id || w.id}-${w.linkedTicket.id}`}
+                                  to={`/tickets?ticket=${w.linkedTicket.id}`}
+                                >
+                                  {w.linkedTicket.number}
+                                </Link>
+                              )
+                            ) : (
+                              <span className="text-slate-500">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="flex items-center justify-end gap-2">
+                              <span className="font-mono text-xs text-slate-400 whitespace-nowrap">
+                                {w.submittedAt ? time(w.submittedAt, true) : '—'}
+                              </span>
+                              {isAssistant && canInspect(w) && (
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  className="btn-inspect-workstation text-xs py-1 px-2.5 h-7 whitespace-nowrap"
+                                  data-testid={`inspect-asset-${w.id}`}
+                                  onClick={() => start(w.id)}
+                                >
+                                  Inspect
+                                </Button>
+                              )}
+                              {w.latestCheck && (
+                                <button
+                                  type="button"
+                                  className="action-btn-uniform inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 outline-none focus:outline-none focus:ring-0 transition-colors"
+                                  title="View inspection details"
+                                  aria-label="View inspection details"
+                                  data-testid={`view-checklist-${w.latestCheck.id}`}
+                                  onClick={() => setSelected(w.latestCheck)}
+                                >
+                                  <ArrowUpRight size={15} />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <Empty
+              text={
+                isAssistant && myLabIds && !myLabIds.size
+                  ? 'No lab is assigned to you today. Your home lab and shift labs will appear here.'
+                  : 'No equipment inspections match the selected filters.'
+              }
+            />
+          )}
+        </>
       )}
 
       {isAssistant && (
         <Modal
-          open={isAssistant && open}
+          open={isAssistant && open && onDutyLabIds.length > 0}
           onClose={handleModalChange}
           title={
             success ? (
@@ -796,46 +595,33 @@ export default function Checklists() {
               <h3>{success.asset_tag}</h3>
               <p>
                 {success.replayed
-                  ? 'Existing inspection record confirmed.'
-                  : 'Workstation inspection recorded and Shift Inspection Progress updated.'}
+                  ? 'This inspection was already saved — confirmed, not duplicated.'
+                  : 'Inspection recorded on your current shift.'}
               </p>
               {success.tickets.length ? (
                 <>
-                  <p>
-                    {success.tickets.length} incident ticket(s) automatically created ({success.fault_tier}):
-                  </p>
-                  {success.tickets.map(t =>
-                    isAssistant ? (
-                      <div className="linked-ticket-readonly" data-testid={`success-ticket-${t.id}`} key={t.id}>
-                        <div>
-                          <strong>{t.number}</strong> ·{' '}
-                          {t.category === 'network' ? 'Network Connectivity' : 'Tier 1 Hardware'}
-                          <small className="block-muted">
-                            {t.category === 'network'
-                              ? 'Auto-routed to Tier 2 Network Engineer'
-                              : 'Logged in Lab Support Queue'}
-                          </small>
-                        </div>
-                        <span className="ticket-readonly-pill">Auto-Routed</span>
-                      </div>
-                    ) : (
-                      <Link
-                        className="linked-ticket"
-                        data-testid={`success-ticket-${t.id}`}
-                        key={t.id}
-                        to={`/tickets?ticket=${t.id}`}
-                      >
-                        <span>
-                          {t.number} · {t.category}
-                          {t.category === 'network' ? ' (Routed to Network Engineer)' : ' (Tier 1 Hardware)'}
-                        </span>
-                        <ArrowUpRight size={15} />
-                      </Link>
-                    ),
-                  )}
+                  <p>{success.tickets.length} incident ticket(s) logged:</p>
+                  {success.tickets.map((t: any) => (
+                    <Link
+                      className="linked-ticket"
+                      data-testid={`success-ticket-${t.id}`}
+                      key={t.id}
+                      to={`/tickets?ticket=${t.id}`}
+                    >
+                      <span>
+                        {t.number} · {t.category} · {t.category === 'network' ? 'Tier 2' : 'Tier 1'} ·{' '}
+                        {t.assigned_name
+                          ? t.assigned_role === 'assistant' && t.assigned_name === user.name
+                            ? 'assigned to you'
+                            : `assigned to ${t.assigned_name}`
+                          : 'waiting for assignment'}
+                      </span>
+                      <ArrowUpRight size={15} />
+                    </Link>
+                  ))}
                 </>
               ) : (
-                <p>All verification checks passed.</p>
+                <p>All five checks passed.</p>
               )}
               <Button id="checklist-done" variant="primary" onClick={() => setOpen(false)}>
                 Done
@@ -864,140 +650,83 @@ export default function Checklists() {
                 </Field>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {/* Row 1: Inspection Status | Inspected By */}
-                <Field label="Inspection Status" id="checklist-status">
-                  <div className="flex items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-lg border border-slate-200 dark:border-slate-700/80 h-[38px]">
-                    <button
-                      type="button"
-                      className={`flex-1 h-full rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
-                        inspectionStatus === 'passed'
-                          ? 'bg-emerald-600 text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                      }`}
-                      onClick={() => {
-                        setInspectionStatus('passed');
-                        update({
-                          checks: {
-                            power: 'pass',
-                            display: 'pass',
-                            peripherals: 'pass',
-                            network: 'pass',
-                            software: 'pass',
-                          },
-                        });
-                      }}
+              <fieldset className="flex flex-col gap-2" disabled={locked || sending}>
+                <legend className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                  5-point inspection
+                </legend>
+                {categories.map(([key, label, hint]) => {
+                  const value = draft.checks?.[key] === 'fail' ? 'fail' : 'pass';
+                  return (
+                    <div
+                      key={key}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2"
                     >
-                      <span
-                        className={`w-2 h-2 rounded-full ${inspectionStatus === 'passed' ? 'bg-white' : 'bg-emerald-500'}`}
-                      />
-                      Passed
-                    </button>
-                    <button
-                      type="button"
-                      className={`flex-1 h-full rounded-md text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
-                        inspectionStatus === 'failed'
-                          ? 'bg-amber-600 text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                      }`}
-                      onClick={() => {
-                        setInspectionStatus('failed');
-                        const isNet = linkedTicketChoice === 'new-tier2';
-                        update({
-                          checks: {
-                            power: 'pass',
-                            display: 'pass',
-                            peripherals: isNet ? 'pass' : 'fail',
-                            network: isNet ? 'fail' : 'pass',
-                            software: 'pass',
-                          },
-                        });
-                      }}
-                    >
-                      <span
-                        className={`w-2 h-2 rounded-full ${inspectionStatus === 'failed' ? 'bg-white' : 'bg-amber-500'}`}
-                      />
-                      Fault Reported
-                    </button>
-                  </div>
-                </Field>
-
-                <Field label="Inspected By" id="checklist-inspector">
-                  <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 text-sm h-[38px]">
-                    <div className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 font-bold text-[10px] flex items-center justify-center flex-shrink-0">
-                      {(user.name || 'Jamie Santos')
-                        .split(' ')
-                        .map((n: string) => n[0])
-                        .join('')}
-                    </div>
-                    <span className="font-medium text-xs truncate">{user.name || 'Jamie Santos'}</span>
-                    <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 ml-auto uppercase tracking-wide flex-shrink-0">
-                      IT Assistant
-                    </span>
-                  </div>
-                </Field>
-
-                {/* Row 2 (Full Width if Fault Reported): Link Incident Ticket */}
-                {inspectionStatus === 'failed' && (
-                  <div className="sm:col-span-2">
-                    <Field label="Link Incident Ticket" id="checklist-fault-tier">
-                      <Select
-                        id="checklist-fault-tier"
-                        value={linkedTicketChoice}
-                        disabled={locked || sending}
-                        onChange={e => {
-                          const val = e.target.value;
-                          setLinkedTicketChoice(val);
-                          const isNet = val === 'new-tier2' || val.toLowerCase().includes('network');
-                          const tier = isNet ? 'tier2' : 'tier1';
-                          setFaultTier(tier);
-                          update({
-                            checks: {
-                              power: 'pass',
-                              display: 'pass',
-                              peripherals: tier === 'tier1' ? 'fail' : 'pass',
-                              network: tier === 'tier2' ? 'fail' : 'pass',
-                              software: 'pass',
-                            },
-                          });
-                        }}
-                      >
-                        <option value="new-tier1">Auto-Trigger Quick Ticket · Tier 1 Hardware Support Queue</option>
-                        <option value="new-tier2">
-                          Auto-Trigger Quick Ticket · Tier 2 Network Connectivity Engineer
-                        </option>
-                        {openTicketsForAsset.map(t => (
-                          <option key={t.id} value={t.number}>
-                            Attach Existing Ticket · {t.number} ({t.title || t.category})
-                          </option>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{label}</p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{hint}</p>
+                      </div>
+                      <div className="flex gap-1 flex-shrink-0" role="radiogroup" aria-label={label}>
+                        {(['pass', 'fail'] as const).map(option => (
+                          <button
+                            key={option}
+                            type="button"
+                            role="radio"
+                            aria-checked={value === option}
+                            data-testid={`check-${key}-${option}`}
+                            onClick={() => update({ checks: { ...draft.checks, [key]: option } })}
+                            className={`h-7 px-3 rounded-md text-xs font-semibold transition-colors ${
+                              value === option
+                                ? option === 'pass'
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-amber-600 text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {option === 'pass' ? 'Pass' : 'Fail'}
+                          </button>
                         ))}
-                      </Select>
-                    </Field>
-                  </div>
-                )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </fieldset>
 
-                {/* Row 3 (Full Width): Audit Notes / Observations */}
-                <div className="sm:col-span-2">
-                  <Field label="Audit Notes / Observations" id="checklist-notes">
-                    <textarea
-                      data-testid="checklist-notes"
-                      id="checklist-notes"
-                      maxLength={2000}
-                      value={draft.notes}
-                      disabled={locked || sending}
-                      onChange={e => update({ notes: e.target.value })}
-                      placeholder="Peripherals verified, power supply stable…"
-                      rows={2}
-                    />
-                  </Field>
-                </div>
-              </div>
+              {failedChecks.length > 0 && (
+                <ul className="flex flex-col gap-1 text-xs" data-testid="checklist-routing-preview">
+                  {failedChecks.map(([key, label]) => (
+                    <li key={key} className="text-amber-700 dark:text-amber-400">
+                      {label} →{' '}
+                      {key === 'network' ? 'Tier 2 ticket for a Network Engineer' : 'Tier 1 ticket assigned to you'}
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <Field
+                label={failedChecks.length ? 'Fault description (required)' : 'Notes (optional)'}
+                id="checklist-notes"
+              >
+                <textarea
+                  data-testid="checklist-notes"
+                  id="checklist-notes"
+                  maxLength={2000}
+                  value={draft.notes}
+                  disabled={locked || sending}
+                  onChange={e => update({ notes: e.target.value })}
+                  placeholder={
+                    failedChecks.length
+                      ? 'What you observed, e.g. no signal on the monitor after reseating the cable…'
+                      : ''
+                  }
+                  rows={2}
+                />
+              </Field>
 
               <ErrorBox error={formError || assets.error} />
 
               {locked && !sending && (
                 <p className="notice" data-testid="draft-retry-notice">
-                  Draft retained. Retry the same submission to confirm whether it was saved.
+                  Not confirmed yet. Press Save again — the same record is sent, so nothing is duplicated.
                 </p>
               )}
 
@@ -1007,7 +736,11 @@ export default function Checklists() {
                 </Button>
                 <Button type="submit" id="submit-checklist" variant="primary" disabled={sending || !draft.asset_id}>
                   <Check size={14} />
-                  {sending ? 'Saving…' : 'Save Inspection Record'}
+                  {sending
+                    ? 'Saving…'
+                    : failedChecks.length
+                      ? `Save & Log ${failedChecks.length} Fault(s)`
+                      : 'Save Inspection'}
                 </Button>
               </div>
             </form>

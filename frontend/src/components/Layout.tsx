@@ -30,7 +30,8 @@ import {
 import { Button, Logo, Modal } from './shared';
 import { UserProfileModal } from './UserProfileModal';
 import { useAuth } from '../context';
-import { roleLabel } from '../lib/api';
+import { api, roleLabel } from '../lib/api';
+import { Shift } from '../lib/types';
 import logoNewApu from '../assets/logo_new_apu.jpg';
 import {
   isMonitoringSimActive,
@@ -144,10 +145,24 @@ export const Layout = ({ children }: { children: ReactNode }) => {
   }, []);
 
   const isAssistant = user?.role === 'assistant';
-  const assistantUnackShifts = useMemo(() => {
-    if (!isAssistant) return [];
-    return getAssistantUnacknowledgedShifts(user);
-  }, [isAssistant, user, version]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Reminders come from the real roster, refreshed whenever a workflow action happens and once a minute.
+  const [myShifts, setMyShifts] = useState<Shift[] | null>(null);
+  useEffect(() => {
+    if (!isAssistant) return;
+    let live = true;
+    const load = () =>
+      api
+        .get<Shift[]>('/shifts')
+        .then(r => live && setMyShifts(r.data))
+        .catch(() => undefined);
+    load();
+    const timer = window.setInterval(load, 60000);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [isAssistant, version]);
+  const assistantUnackShifts = useMemo(() => getAssistantUnacknowledgedShifts(user, myShifts), [user, myShifts]);
 
   const liveFleetAps = useMemo(() => {
     return getSharedFleetAps();

@@ -32,6 +32,7 @@ import {
   getSharedFleetAps,
 } from '../lib/workflow';
 import { Asset, Checklist, MonitoringSnapshot, Overview, Shift, Ticket as TicketRecord } from '../lib/types';
+import { DUTY_LABEL, DUTY_TONE, canAcknowledge, canInspect, dutyState } from '../lib/duty';
 
 function RoleMetricsGrid({ cards }: { cards: any[] }) {
   return (
@@ -158,22 +159,33 @@ export default function Dashboard() {
   const openTickets = allTickets.filter(t => t.status !== 'resolved');
   const networkIncidents = openTickets.filter(t => t.tier_code === 'tier2' || t.category === 'network');
 
-  const currentShift =
-    allShifts.find(s => s.lifecycle === 'in_progress') ||
-    allShifts.find(s => s.lifecycle === 'pending_ack') ||
-    allShifts[0];
+  // An assistant's dashboard is about their own duty; administrators see the whole roster.
+  const isAssistantView = user.role === 'assistant';
+  const rosterShifts = isAssistantView ? allShifts.filter(s => s.assistant_id === user.id) : allShifts;
+  const byDuty = (...states: string[]) => rosterShifts.find(s => states.includes(dutyState(s)));
+  const currentShift: Shift | undefined =
+    byDuty('on_duty') || byDuty('handover_due') || byDuty('awaiting_ack') || byDuty('upcoming', 'accepted');
+  const currentDuty = currentShift ? dutyState(currentShift) : null;
 
   const currentShiftProgress = currentShift
-    ? getLabInspectionProgress(currentShift.lab_id, currentShift.lab_name, allChecklists, assetsData.data)
+    ? getLabInspectionProgress(
+        currentShift.lab_id,
+        currentShift.lab_name,
+        allChecklists,
+        assetsData.data,
+        currentShift.id,
+      )
     : { checked: 0, required: 4, nextUnchecked: null };
 
-  const totalRemainingWorkstations = allShifts.reduce((sum: number, s) => {
-    const p = getLabInspectionProgress(s.lab_id, s.lab_name, allChecklists, assetsData.data);
-    return sum + Math.max(0, p.required - p.checked);
-  }, 0);
+  const totalRemainingWorkstations = rosterShifts
+    .filter(s => canInspect(dutyState(s)))
+    .reduce((sum: number, s) => {
+      const p = getLabInspectionProgress(s.lab_id, s.lab_name, allChecklists, assetsData.data, s.id);
+      return sum + Math.max(0, p.required - p.checked);
+    }, 0);
 
-  const ackedShiftsCount = allShifts.filter(s => s.acknowledged_at || s.completed_at).length;
-  const shiftAckRate = allShifts.length ? Math.round((ackedShiftsCount / allShifts.length) * 100) : 100;
+  const ackedShiftsCount = rosterShifts.filter(s => s.acknowledged_at || s.completed_at).length;
+  const shiftAckRate = rosterShifts.length ? Math.round((ackedShiftsCount / rosterShifts.length) * 100) : 100;
   const slaCompliance = apStats.total
     ? Math.min(99.8, Math.max(82, Math.round(((apStats.online / apStats.total) * 0.7 + 0.26) * 1000) / 10))
     : 96.4;
@@ -183,12 +195,12 @@ export default function Dashboard() {
       ? [
           {
             title: 'My Shift Schedule',
-            value: currentShift?.lab_name?.replace('Computing ', '') || 'Lab A',
+            value: currentShift?.lab_name?.replace('Computing ', '') || 'No shift',
             suffix: currentShift?.shift_window ? ` · ${currentShift.shift_window.split(':')[0]}` : '',
             icon: CalendarDays,
-            foot: `${currentShift?.shift_window || 'Morning Shift: 08:00 – 12:00 MYT'} · ${
-              currentShift?.acknowledged_at ? 'On Duty (Active)' : 'Pending Acknowledgement'
-            }`,
+            foot: currentShift
+              ? `${currentShift.shift_window} · ${DUTY_LABEL[currentDuty!]}`
+              : 'No shift assigned to you',
             tone: 'green',
           },
           {
@@ -609,11 +621,17 @@ export default function Dashboard() {
             <button
               type="button"
               id="dashboard-primary-action"
-              onClick={() => navigate(`/checklists?lab=${currentShift?.lab_id || 'lab-1'}&new=1`)}
+              onClick={() =>
+                navigate(
+                  currentShift && currentDuty && canInspect(currentDuty)
+                    ? `/checklists?lab=${currentShift.lab_id}&new=1`
+                    : '/shifts',
+                )
+              }
               className="inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold bg-blue-600 hover:bg-blue-700 text-white shadow-sm border-0 outline-none focus:outline-none focus:ring-0 transition-colors whitespace-nowrap w-full sm:w-auto"
             >
               <Plus size={16} />
-              <span>Run Lab Inspection</span>
+              <span>{currentDuty && canInspect(currentDuty) ? 'Run Lab Inspection' : 'Open Shift Schedule'}</span>
             </button>
           )}
           {user.role === 'engineer' && (
@@ -673,13 +691,13 @@ export default function Dashboard() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
-                    {allShifts.slice(0, 3).map(s => {
-                      const prog = getLabInspectionProgress(s.lab_id, s.lab_name, allChecklists, assetsData.data);
-                      const isAcknowledged = Boolean(s.acknowledged_at);
-                      const displayChecked = isAcknowledged ? prog.checked : 0;
-                      const displayPercent = isAcknowledged ? prog.percent : 0;
-                      const statusKey =
-                        s.lifecycle === 'completed' ? 'completed' : isAcknowledged ? 'on_duty' : 'pending_ack';
+                    {rosterShifts.slice(0, 3).map(s => {
+                      const prog = getLabInspectionProgress(s.lab_id, s.lab_name, allChecklists, assetsData.data, s.id);
+                      const duty = dutyState(s);
+                      const ownOnDuty = s.assistant_id === user.id && canInspect(duty);
+                      const displayChecked = prog.checked;
+                      const displayPercent = prog.percent;
+                      const statusKey = DUTY_TONE[duty];
                       return (
                         <tr
                           key={s.id}
@@ -705,7 +723,7 @@ export default function Dashboard() {
                           </td>
                           <td className="px-4 py-3 whitespace-nowrap text-right col-shift-action">
                             <div className="dashboard-shift-actions justify-end flex items-center gap-1.5">
-                              {!isAcknowledged && s.assistant_id === user.id ? (
+                              {s.assistant_id === user.id && canAcknowledge(duty) ? (
                                 <Button
                                   id={`dashboard-shift-ack-${s.id}`}
                                   className="compact"
@@ -720,7 +738,7 @@ export default function Dashboard() {
                                   id={`dashboard-run-inspection-${s.id}`}
                                   className="compact"
                                   variant="primary"
-                                  disabled={!isAcknowledged && user.role === 'assistant'}
+                                  disabled={user.role === 'assistant' && !ownOnDuty}
                                   onClick={() =>
                                     navigate(
                                       `/checklists?lab=${s.lab_id}&new=1${

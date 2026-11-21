@@ -234,22 +234,12 @@ export default function Monitoring() {
     const nowIso = new Date().toISOString();
     try {
       const res = await api.post(`/monitoring/${ap.id}/remediate`, { action });
-      setRemediationNote(res.data?.action_label || 'Remediation action completed. Device restored to Online.');
-    } catch {
-      try {
-        await api.post('/simulation', { asset_id: ap.id, scenario: 'normal' });
-      } catch {}
-      const labels: Record<string, string> = {
-        reboot_poe: 'PoE Switch Port Cycled & AP Rebooted — Device Restored to Online',
-        rebalance_channel: '5GHz Radio Channel Rebalanced & Airtime Cleared — Device Restored to Online',
-        restart_agent: 'SNMP / Telemetry Daemon Restarted — Feed Restored to Online',
-      };
-      setRemediationNote(labels[action] || 'Remediation action completed.');
-    } finally {
       const linkedTicket = activeTicketsByAsset[ap.id] || activeTicketsByAsset[ap.tag];
-      if (linkedTicket) {
-        saveLocalTicket({ ...linkedTicket, status: 'resolved', updated_at: nowIso });
-      }
+      // The engineer still closes the ticket with resolution notes; remediation does not resolve it silently.
+      setRemediationNote(
+        (res.data?.action_label || 'Remediation completed. Device restored to Online.') +
+          (linkedTicket ? ` Resolve ${linkedTicket.number} with your notes from My Assigned Tickets.` : ''),
+      );
       restoreDevice(ap.id);
       const idx = Math.max(
         0,
@@ -284,6 +274,9 @@ export default function Monitoring() {
           : prev,
       );
       setDiagResult(null);
+    } catch (e) {
+      setLocalError(errorText(e));
+    } finally {
       setRemediating(false);
     }
   };
@@ -417,45 +410,13 @@ export default function Monitoring() {
         description: ticketForm.description || `Infrastructure telemetry escalation for ${targetAp.tag}`,
         priority: ticketForm.priority,
       });
-      const enriched = enrichTicket({
-        ...r.data,
-        tier: 'Tier 2 · Network / Connectivity',
-        tier_code: 'tier2',
-        assigned_role: 'engineer',
-        assigned_name: 'Daniel Reyes (Network Engineer)',
-      });
+      const enriched = enrichTicket(r.data);
       saveLocalTicket(enriched);
       setCreatedTicket(enriched);
       setWorkflowVersion(v => v + 1);
       ticketsData.load();
-    } catch {
-      const fallbackNum = `INC-${1045 + Math.floor(Math.random() * 50)}`;
-      const nowIso = new Date().toISOString();
-      const enriched = enrichTicket({
-        id: `local-${targetAp.id}-${Date.now()}`,
-        number: fallbackNum,
-        asset_id: targetAp.id,
-        asset_tag: targetAp.tag,
-        asset_name: targetAp.name,
-        asset_kind: 'AP',
-        lab_id: targetAp.lab_id,
-        lab_name: targetAp.lab_name,
-        category: 'network',
-        priority: ticketForm.priority,
-        status: 'open',
-        title: ticketForm.title,
-        description: ticketForm.description || `Infrastructure telemetry escalation for ${targetAp.tag}`,
-        created_at: nowIso,
-        updated_at: nowIso,
-        tier: 'Tier 2 · Network / Connectivity',
-        tier_code: 'tier2',
-        assigned_role: 'engineer',
-        assigned_name: 'Daniel Reyes (Network Engineer)',
-      });
-      saveLocalTicket(enriched);
-      setCreatedTicket(enriched);
-      setWorkflowVersion(v => v + 1);
-      ticketsData.load();
+    } catch (e) {
+      setLocalError(errorText(e));
     } finally {
       setCreatingTicket(false);
     }
@@ -899,35 +860,39 @@ export default function Monitoring() {
                           <Terminal size={13} />
                           {runningDiag ? 'Probing…' : 'Run Ping Check'}
                         </Button>
-                        <Button
-                          size="sm"
-                          variant={ap.status === 'congested' ? 'primary' : 'secondary'}
-                          id="remediate-ap-channel"
-                          disabled={remediating}
-                          onClick={() => runRemediation(ap, 'rebalance_channel')}
-                        >
-                          <Radio size={13} /> {remediating ? 'Applying…' : 'Rebalance 5GHz'}
-                        </Button>
-                        {ap.status === 'stale' && (
-                          <Button
-                            size="sm"
-                            variant="primary"
-                            id="remediate-ap-agent"
-                            disabled={remediating}
-                            onClick={() => runRemediation(ap, 'restart_agent')}
-                          >
-                            <Wrench size={13} /> Restart Agent
-                          </Button>
+                        {user.role === 'engineer' && (
+                          <>
+                            <Button
+                              size="sm"
+                              variant={ap.status === 'congested' ? 'primary' : 'secondary'}
+                              id="remediate-ap-channel"
+                              disabled={remediating}
+                              onClick={() => runRemediation(ap, 'rebalance_channel')}
+                            >
+                              <Radio size={13} /> {remediating ? 'Applying…' : 'Rebalance 5GHz'}
+                            </Button>
+                            {ap.status === 'stale' && (
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                id="remediate-ap-agent"
+                                disabled={remediating}
+                                onClick={() => runRemediation(ap, 'restart_agent')}
+                              >
+                                <Wrench size={13} /> Restart Agent
+                              </Button>
+                            )}
+                            <Button
+                              size="sm"
+                              variant={ap.status === 'offline' ? 'primary' : 'secondary'}
+                              id="remediate-ap-reboot"
+                              disabled={remediating}
+                              onClick={() => runRemediation(ap, 'reboot_poe')}
+                            >
+                              <Power size={13} /> {remediating ? 'Executing…' : 'Reboot AP'}
+                            </Button>
+                          </>
                         )}
-                        <Button
-                          size="sm"
-                          variant={ap.status === 'offline' ? 'primary' : 'secondary'}
-                          id="remediate-ap-reboot"
-                          disabled={remediating}
-                          onClick={() => runRemediation(ap, 'reboot_poe')}
-                        >
-                          <Power size={13} /> {remediating ? 'Executing…' : 'Reboot AP'}
-                        </Button>
                       </div>
 
                       {remediationNote && (

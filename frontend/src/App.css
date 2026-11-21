@@ -1210,6 +1210,7 @@ button.password-eye-btn:hover {
 }
 
 .status.congested,
+.status.handover_due,
 .status.pending,
 .status.medium,
 .status.missed {
@@ -1219,6 +1220,7 @@ button.password-eye-btn:hover {
 }
 
 .status.offline,
+.status.cancelled,
 .status.high {
   color: var(--red);
   border-color: #f47e8955;
@@ -1226,6 +1228,7 @@ button.password-eye-btn:hover {
 }
 
 .status.in_progress,
+.status.accepted,
 .status.open,
 .status.upcoming,
 .status.low {
@@ -3056,13 +3059,15 @@ button.password-eye-btn:hover {
   background: var(--green);
 }
 
-.status.pending_ack {
+.status.pending_ack,
+.status.awaiting_ack {
   color: var(--amber);
   background: #f2ba5c18;
   border-color: #f2ba5c45;
 }
 
-.status.pending_ack i {
+.status.pending_ack i,
+.status.awaiting_ack i {
   background: var(--amber);
 }
 

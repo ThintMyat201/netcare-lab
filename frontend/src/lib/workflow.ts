@@ -1,4 +1,5 @@
 import { CAMPUS_TIMEZONE } from './api';
+import { dutyState } from './duty';
 import { AccessPoint, Asset, Checklist, Shift, Ticket, User } from './types';
 
 /** The parts of an asset that say where it is. */
@@ -1186,19 +1187,13 @@ export const CAMPUS_SHIFT_BLOCKS = [
   },
 ];
 
-export function getAssistantUnacknowledgedShifts(user: User | null): Shift[] {
-  try {
-    const shifts = normalizeCampusShifts(null);
-    return shifts.filter(
-      s =>
-        !s.cancelled &&
-        !s.acknowledged_at &&
-        !s.completed_at &&
-        (s.assistant_id === user?.id || s.assistant_name === user?.name || user?.role === 'assistant'),
-    );
-  } catch {
-    return [];
-  }
+/** The signed-in assistant's own shifts that still need acknowledging (from the server's shift list). */
+export function getAssistantUnacknowledgedShifts(user: User | null, shifts: Shift[] | null | undefined): Shift[] {
+  if (!user || user.role !== 'assistant') return [];
+  return normalizeCampusShifts(shifts).filter(s => {
+    const state = dutyState(s);
+    return s.assistant_id === user.id && (state === 'awaiting_ack' || state === 'upcoming');
+  });
 }
 
 export function loadShiftOverrides(): Record<string, ShiftWorkflowState> {
@@ -1297,8 +1292,8 @@ export function enrichTicket(t: Ticket): Ticket {
     tier: t.tier || (isNetwork ? 'Tier 2 · Network / Connectivity' : 'Tier 1 · Hardware / Peripheral'),
     tier_code: isNetwork ? 'tier2' : 'tier1',
     assigned_role: t.assigned_role || (isNetwork ? 'engineer' : 'assistant'),
-    assigned_name:
-      t.assigned_name || (isNetwork ? 'Daniel Reyes (Network Engineer)' : 'Jamie Santos (Lab Support · Tier 1)'),
+    // Never invent an assignee: no assigned_to means the ticket is waiting in its tier's queue.
+    assigned_name: t.assigned_to ? t.assigned_name : undefined,
   };
 }
 
@@ -1344,139 +1339,76 @@ export function mergeChecklists(apiChecklists: Checklist[] | null | undefined): 
   );
 }
 
+const mytClock = (iso: string) =>
+  new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kuala_Lumpur',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(iso));
+const mytHour = (iso: string) => Number(mytClock(iso).slice(0, 2));
+
+/**
+ * Decorate the server's shifts for display. It never invents, moves or overrides shifts: what the Shift Schedule
+ * shows is exactly what the API (and therefore the checklist rules) knows about.
+ */
 export function normalizeCampusShifts(rawShifts: Shift[] | null | undefined): Shift[] {
-  const today = getTodayMytDateString();
-  const overrides = loadShiftOverrides();
-  const input = Array.isArray(rawShifts) ? [...rawShifts] : [];
-
-  // Ensure all 3 standard campus lab blocks exist with realistic 4-hour windows
-  const normalized: Shift[] = CAMPUS_SHIFT_BLOCKS.map((block, idx) => {
-    const existing =
-      input.find(s => s.id === `shift-seed-${idx}`) ||
-      input.find(s => s.lab_id === block.lab_id || s.lab_name === block.lab_name);
-
-    const id = existing?.id || `shift-seed-${idx}`;
-    const ov = overrides[id] || {};
-    const startIso = `${today}T${block.startHour}+08:00`;
-    const endIso = `${today}T${block.endHour}+08:00`;
-
-    // By default, keep Morning Shift On Duty (acknowledged) and Afternoon/Evening shifts Pending Acknowledgement unless overridden
-    const ackAt = ov.acknowledged_at !== undefined ? ov.acknowledged_at : existing?.acknowledged_at || null;
-    const compAt = ov.completed_at !== undefined ? ov.completed_at : existing?.completed_at || null;
-    const handoverNotes = ov.handover_notes !== undefined ? ov.handover_notes : existing?.handover_notes || '';
-    const cancelled = ov.cancelled !== undefined ? ov.cancelled : Boolean(existing?.cancelled);
-
-    const lifecycle = cancelled ? 'cancelled' : compAt ? 'completed' : ackAt ? 'in_progress' : 'pending_ack';
-
-    return {
-      ...(existing || {}),
-      id,
-      lab_id: block.lab_id,
-      lab_name: block.lab_name,
-      assistant_id: existing?.assistant_id || block.assistant_id,
-      assistant_name: existing?.assistant_name || block.assistant_name,
-      start: startIso,
-      end: endIso,
-      shift_label: block.label,
-      shift_window: `${block.label}: ${block.windowText}`,
-      acknowledged_at: ackAt,
-      completed_at: compAt,
-      handover_notes: handoverNotes,
-      cancelled,
-      lifecycle,
-      status:
-        lifecycle === 'completed'
+  return (Array.isArray(rawShifts) ? rawShifts : [])
+    .filter(s => s?.id && s.start && s.end)
+    .map(s => {
+      const hour = mytHour(s.start);
+      const label = hour < 12 ? 'Morning Shift' : hour < 16 ? 'Afternoon Shift' : 'Evening Shift';
+      const lifecycle: Shift['lifecycle'] = s.cancelled
+        ? 'cancelled'
+        : s.completed_at
           ? 'completed'
-          : lifecycle === 'in_progress'
+          : s.acknowledged_at
             ? 'in_progress'
-            : lifecycle === 'cancelled'
-              ? 'cancelled'
-              : 'pending',
-    };
-  });
-
-  // Also include any extra admin-created shifts that aren't already in normalized
-  const usedIds = new Set(normalized.map(s => s.id));
-  for (const extra of input) {
-    if (!extra?.id || usedIds.has(extra.id)) continue;
-    const ov = overrides[extra.id] || {};
-    const startDate = new Date(extra.start);
-    const endDate = new Date(extra.end);
-    const durationHours = (endDate.getTime() - startDate.getTime()) / 3600000;
-    const hasWeirdHours =
-      Number.isNaN(durationHours) ||
-      durationHours > 6 ||
-      durationHours < 1 ||
-      startDate.getMinutes() !== 0 ||
-      endDate.getMinutes() !== 0;
-
-    const block =
-      CAMPUS_SHIFT_BLOCKS.find(b => b.lab_id === extra.lab_id || b.lab_name === extra.lab_name) ||
-      CAMPUS_SHIFT_BLOCKS[0];
-
-    const startIso = hasWeirdHours ? `${today}T${block.startHour}+08:00` : extra.start;
-    const endIso = hasWeirdHours ? `${today}T${block.endHour}+08:00` : extra.end;
-    const ackAt = ov.acknowledged_at !== undefined ? ov.acknowledged_at : extra.acknowledged_at || null;
-    const compAt = ov.completed_at !== undefined ? ov.completed_at : extra.completed_at || null;
-    const handoverNotes = ov.handover_notes !== undefined ? ov.handover_notes : extra.handover_notes || '';
-    const cancelled = ov.cancelled !== undefined ? ov.cancelled : Boolean(extra.cancelled);
-
-    const lifecycle = cancelled ? 'cancelled' : compAt ? 'completed' : ackAt ? 'in_progress' : 'pending_ack';
-
-    normalized.push({
-      ...extra,
-      start: startIso,
-      end: endIso,
-      shift_label: extra.shift_window || block.label,
-      shift_window: hasWeirdHours ? `${block.label}: ${block.windowText}` : `${block.label}: ${block.windowText}`,
-      acknowledged_at: ackAt,
-      completed_at: compAt,
-      handover_notes: handoverNotes,
-      cancelled,
-      lifecycle,
-      status:
-        lifecycle === 'completed'
-          ? 'completed'
-          : lifecycle === 'in_progress'
-            ? 'in_progress'
-            : lifecycle === 'cancelled'
-              ? 'cancelled'
-              : 'pending',
-    });
-  }
-
-  return normalized;
+            : 'pending_ack';
+      return {
+        ...s,
+        shift_label: label,
+        shift_window: `${label}: ${mytClock(s.start)} – ${mytClock(s.end)} MYT`,
+        lifecycle,
+      };
+    })
+    .sort((a, b) => (a.start < b.start ? -1 : 1));
 }
 
+/**
+ * Inspection progress for a lab. With a shiftId it counts only that shift's inspections, which is what a
+ * shift and its handover are accountable for; without one it reports the lab's all-time coverage.
+ */
 export function getLabInspectionProgress(
   labId: string,
   labName: string,
   checklists: Checklist[] | null | undefined,
   assets: Asset[] | null | undefined,
+  shiftId?: string,
 ) {
-  const required = 4;
   const allChecks = mergeChecklists(checklists);
-  const labChecks = allChecks.filter(c => c.lab_id === labId || c.lab_name === labName);
-  const checkedAssetTags = new Set(labChecks.map(c => c.asset_tag).filter(Boolean));
-  const checkedAssetIds = new Set(labChecks.map(c => c.asset_id).filter(Boolean));
-
+  const labChecks = allChecks.filter(
+    c => (c.lab_id === labId || c.lab_name === labName) && (!shiftId || c.shift_id === shiftId),
+  );
   const labWorkstations = (Array.isArray(assets) ? assets : []).filter(
     a => a.kind === 'PC' && !a.archived && (a.lab_id === labId || a.lab_name === labName),
   );
-
-  const nextUnchecked =
-    labWorkstations.find(pc => !checkedAssetIds.has(pc.id) && !checkedAssetTags.has(pc.tag)) ||
-    labWorkstations[0] ||
-    null;
-
-  const uniqueCheckedCount = Math.max(checkedAssetTags.size, checkedAssetIds.size, labChecks.length);
-  const checked = Math.min(required, uniqueCheckedCount);
+  const inspectedIds = new Set(
+    labChecks
+      .map(c => c.asset_id || labWorkstations.find(w => w.tag === c.asset_tag)?.id)
+      .filter((id): id is string => !!id),
+  );
+  const required = labWorkstations.length;
+  const checked = labWorkstations.filter(w => inspectedIds.has(w.id)).length;
+  const nextUnchecked = labWorkstations.find(w => !inspectedIds.has(w.id)) || null;
+  const faults = labChecks.reduce((n, c) => n + (c.tickets?.length || 0), 0);
 
   return {
     checked,
     required,
-    totalChecked: uniqueCheckedCount,
-    percent: Math.min(100, Math.round((checked / required) * 100)),
+    totalChecked: checked,
+    faults,
+    percent: required ? Math.round((checked / required) * 100) : 0,
     nextUnchecked,
     labWorkstations,
     labChecks,

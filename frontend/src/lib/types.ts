@@ -114,6 +114,8 @@ export interface Checklist {
   asset_tag: string;
   lab_id?: string;
   lab_name: string;
+  /** The acknowledged shift this inspection was done on (server-recorded). */
+  shift_id?: string;
   checks: Record<string, CheckResult>;
   notes: string;
   result: 'passed' | 'failed' | string;
@@ -143,6 +145,10 @@ export interface Shift {
   created_at?: string;
   created_by?: string;
   status?: string;
+  /** Server-computed: workstations in the lab, how many were inspected on this shift, faults those logged. */
+  workstations?: number;
+  inspected?: number;
+  faults_logged?: number;
   // Added by normalizeCampusShifts
   shift_label?: string;
   shift_window?: string;

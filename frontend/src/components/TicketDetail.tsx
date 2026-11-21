@@ -8,6 +8,15 @@ import { Ticket, TicketEvent, User } from '../lib/types';
 const RESOLUTION_MIN = 10; // backend/tickets.py: resolution notes must contain at least 10 characters
 
 const isAssigned = (t: Ticket) => !!t.assigned_to;
+
+/** Mirrors backend ticket_role(): network / access-point faults are Tier 2 (engineers), device faults Tier 1. */
+export const ticketRole = (t: Ticket): 'engineer' | 'assistant' =>
+  t.assigned_role === 'engineer' || t.assigned_role === 'assistant'
+    ? t.assigned_role
+    : t.category === 'network' || String(t.asset_tag || '').startsWith('AP-')
+      ? 'engineer'
+      : 'assistant';
+const QUEUE_LABEL = { engineer: 'Network Engineers (Tier 2)', assistant: 'IT Assistants (Tier 1)' } as const;
 const assigneeName = (t: Ticket) => (isAssigned(t) ? (t.assigned_name || '').replace(/\s*\(.*?\)/, '').trim() : '');
 
 /** Server rejected nothing — the ticket only exists in this browser (demo simulation / offline copy). */
@@ -24,6 +33,10 @@ export function TicketDetail({ ticket, user, onUpdated, onClose }: Props) {
   const loc = formatLocationBadge(ticket.lab_name || ticket.lab_id);
   const location = loc.code ? `${loc.code} · ${loc.name || ticket.lab_name}` : ticket.lab_name || 'Campus';
   const resolved = ticket.status === 'resolved';
+  // Admins assign; the role that owns the ticket's tier works it, and only its assignee (or anyone, if unassigned).
+  const assigning = !resolved && user.role === 'admin';
+  const working =
+    !resolved && user.role === ticketRole(ticket) && (!ticket.assigned_to || ticket.assigned_to === user.id);
 
   return (
     <div className="flex flex-col gap-4">
@@ -61,13 +74,19 @@ export function TicketDetail({ ticket, user, onUpdated, onClose }: Props) {
 
       <Timeline events={ticket.events || []} />
 
-      {!resolved && user.role === 'admin' && (
-        <AssignPanel ticket={ticket} user={user} onUpdated={onUpdated} onClose={onClose} />
+      {assigning && <AssignPanel ticket={ticket} user={user} onUpdated={onUpdated} onClose={onClose} />}
+      {working && <WorkActions ticket={ticket} user={user} onUpdated={onUpdated} onClose={onClose} />}
+      {!assigning && !working && (
+        <>
+          {!resolved && (
+            <p className="text-xs text-slate-500 dark:text-slate-400" data-testid="ticket-handled-by">
+              Handled by {QUEUE_LABEL[ticketRole(ticket)]}
+              {isAssigned(ticket) ? ` · ${assigneeName(ticket)}` : ' · waiting for assignment'}.
+            </p>
+          )}
+          <Footer onClose={onClose} />
+        </>
       )}
-      {!resolved && user.role === 'engineer' && (
-        <EngineerActions ticket={ticket} user={user} onUpdated={onUpdated} onClose={onClose} />
-      )}
-      {(resolved || user.role === 'assistant') && <Footer onClose={onClose} />}
     </div>
   );
 }
@@ -140,6 +159,8 @@ function Footer({ onClose, children }: { onClose: () => void; children?: ReactNo
 // -------------------------------------------------------------------------------------------------- admin
 
 function AssignPanel({ ticket, user, onUpdated, onClose }: Props) {
+  const role = ticketRole(ticket);
+  // Candidates are the people of the role that works this ticket's tier.
   const [engineers, setEngineers] = useState<User[] | null>(null);
   const [loadError, setLoadError] = useState('');
   const [assignee, setAssignee] = useState(ticket.assigned_to || '');
@@ -151,12 +172,12 @@ function AssignPanel({ ticket, user, onUpdated, onClose }: Props) {
     let live = true;
     api
       .get<User[]>('/users')
-      .then(r => live && setEngineers(r.data.filter(u => u.role === 'engineer' && u.active)))
+      .then(r => live && setEngineers(r.data.filter(u => u.role === role && u.active)))
       .catch(e => live && setLoadError(errorText(e)));
     return () => {
       live = false;
     };
-  }, []);
+  }, [role]);
 
   const unchanged = !assignee || assignee === ticket.assigned_to;
 
@@ -214,7 +235,15 @@ function AssignPanel({ ticket, user, onUpdated, onClose }: Props) {
             disabled={!engineers || busy}
             onChange={e => setAssignee(e.target.value)}
           >
-            {!ticket.assigned_to && <option value="">{engineers ? 'Select a Network Engineer…' : 'Loading…'}</option>}
+            {!ticket.assigned_to && (
+              <option value="">
+                {engineers
+                  ? role === 'engineer'
+                    ? 'Select a Network Engineer…'
+                    : 'Select an IT Assistant…'
+                  : 'Loading…'}
+              </option>
+            )}
             {engineers?.map(e => (
               <option key={e.id} value={e.id}>
                 {e.name}
@@ -247,7 +276,7 @@ function AssignPanel({ ticket, user, onUpdated, onClose }: Props) {
 
 // -------------------------------------------------------------------------------------------------- engineer
 
-function EngineerActions({ ticket, user, onUpdated, onClose }: Props) {
+function WorkActions({ ticket, user, onUpdated, onClose }: Props) {
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -303,11 +332,6 @@ function EngineerActions({ ticket, user, onUpdated, onClose }: Props) {
 
   return (
     <section className="flex flex-col gap-3" aria-label="Work this ticket">
-      {ticket.assigned_to && ticket.assigned_to !== user.id && (
-        <p className="text-xs text-amber-700 dark:text-amber-400" data-testid="assigned-elsewhere">
-          Assigned to {assigneeName(ticket)}. Starting work will take it over.
-        </p>
-      )}
       <Field label={investigating ? 'Resolution Notes' : 'Investigation Notes (optional)'} id="resolution-notes-input">
         <textarea
           data-testid="resolution-notes-input"

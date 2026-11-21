@@ -4,7 +4,7 @@ from collections import Counter
 from datetime import datetime
 from fastapi import APIRouter, Depends, Request, HTTPException, BackgroundTasks
 from pymongo.errors import DuplicateKeyError
-from core import db, stamp, authorize, Document, CAMPUS_TZ
+from core import db, stamp, authorize, Document, CAMPUS_TZ, duty_state
 from auth import current
 from roster import make_reminders, shift_status
 from tickets import ticket_scope, checklist_scope
@@ -35,7 +35,7 @@ async def overview(user=Depends(current)):
         'open_tickets': sum(t['status'] != 'resolved' for t in tickets),
         'resolved_tickets': sum(t['status'] == 'resolved' for t in tickets),
         'checklists': await db.checklists.count_documents(checklist_scope(user)),
-        'shifts': [{**s, 'status': shift_status(s)} for s in shifts],
+        'shifts': [{**s, 'status': shift_status(s), 'duty_state': duty_state(s)} for s in shifts],
         'activity': activity,
     }
 

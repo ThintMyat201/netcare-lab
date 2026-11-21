@@ -778,7 +778,7 @@ async def diagnose_ap(id: str, user=Depends(current)):
 
 @router.post('/monitoring/{id}/remediate')
 async def remediate_ap(id: str, body: RemediateInput, user=Depends(current)):
-    await authorize(user, 'simulate')
+    await authorize(user, 'remediate')
     asset = await db.assets.find_one({'id': id}, {'_id': 0})
     if not asset:
         raise HTTPException(404, 'Device not found.')

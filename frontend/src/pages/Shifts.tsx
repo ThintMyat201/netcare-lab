@@ -14,13 +14,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context';
 import { api, errorText } from '../lib/api';
-import {
-  getTodayMytDateString,
-  normalizeCampusShifts,
-  saveShiftOverride,
-  getLabInspectionProgress,
-  findLocation,
-} from '../lib/workflow';
+import { getTodayMytDateString, normalizeCampusShifts, getLabInspectionProgress, findLocation } from '../lib/workflow';
+import { DUTY_LABEL, DUTY_TONE, canAcknowledge, canHandOver, canInspect, dutyState } from '../lib/duty';
 import { PageTitle, Button, Modal, Field, Select, ErrorBox, Loading, Empty, useData } from '../components/shared';
 import { Asset, Checklist, Shift } from '../lib/types';
 
@@ -52,7 +47,6 @@ export default function Shifts() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [filter, setFilter] = useState('active');
-  const [scopeFilter, setScopeFilter] = useState<'my' | 'all'>(() => (user.role === 'assistant' ? 'my' : 'all'));
   const [version, setVersion] = useState(0);
 
   const [handoverShift, setHandoverShift] = useState<any>(null);
@@ -70,19 +64,15 @@ export default function Shifts() {
     [list.data, version], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
+  // IT Assistants see only their own shifts; administrators see the whole roster.
+  const isAssistant = user.role === 'assistant';
   const rows = useMemo(() => {
     return normalizedShifts.filter(s => {
       if (filter !== 'all' && s.cancelled) return false;
-      if (scopeFilter === 'my') {
-        const isMy =
-          s.assistant_id === user.id ||
-          s.assistant_name === user.name ||
-          (user.role === 'assistant' && !s.assistant_id);
-        if (!isMy) return false;
-      }
+      if (isAssistant && s.assistant_id !== user.id) return false;
       return true;
     });
-  }, [normalizedShifts, filter, scopeFilter, user]);
+  }, [normalizedShifts, filter, isAssistant, user.id]);
 
   const add = async () => {
     setOpen(true);
@@ -123,78 +113,57 @@ export default function Shifts() {
     }
   };
 
-  const acknowledgeShift = async (s: any) => {
+  // Shift actions report the server's answer; nothing is marked done in the browser first.
+  const runShiftAction = async (action: () => Promise<unknown>, success: string, after?: () => void) => {
     setBusy(true);
     setError('');
-    const ackAt = new Date().toISOString();
-    saveShiftOverride(s.id, { acknowledged_at: ackAt });
-    setVersion(v => v + 1);
     try {
-      await api.post(`/shifts/${s.id}/acknowledge`);
-    } catch {
-      // Local workflow state already updated
+      await action();
+      setNotice(success);
+      window.dispatchEvent(new Event('atlas-workflow-updated')); // bell reminders, dashboard, checklists
+      after?.();
+    } catch (e) {
+      setError(errorText(e));
     } finally {
-      setNotice(`Shift acknowledged for ${s.lab_name} (${s.shift_window}). You are now On Duty.`);
       setBusy(false);
       list.load();
+      checklists.load();
     }
   };
 
-  const cancelShift = async (s: any) => {
-    setBusy(true);
-    setError('');
-    saveShiftOverride(s.id, { cancelled: true });
-    setVersion(v => v + 1);
-    try {
-      await api.post(`/shifts/${s.id}/cancel`);
-    } catch {
-      // ignore
-    } finally {
-      setNotice('Shift assignment cancelled. Historical log retained.');
-      setBusy(false);
-      list.load();
-    }
-  };
+  const acknowledgeShift = (s: any) =>
+    runShiftAction(
+      () => api.post(`/shifts/${s.id}/acknowledge`),
+      `Shift acknowledged for ${s.lab_name} (${s.shift_window}). You are now on duty and can inspect its workstations.`,
+    );
+
+  const cancelShift = (s: any) =>
+    runShiftAction(() => api.post(`/shifts/${s.id}/cancel`), 'Shift assignment cancelled. Historical log retained.');
 
   const openHandoverModal = (s: any, progress: any) => {
-    setHandoverShift(s);
-    setHandoverNotes(
-      s.handover_notes ||
-        `Completed ${progress.checked}/${progress.required} scheduled workstation checks in ${s.lab_name}. All reported faults linked to incident tickets.`,
-    );
+    setError('');
+    setHandoverShift({ ...s, progress });
+    setHandoverNotes('');
   };
+
+  const handoverRemaining = handoverShift ? handoverShift.progress.required - handoverShift.progress.checked : 0;
 
   const submitHandover = async (e: any) => {
     e.preventDefault();
     if (!handoverShift) return;
-    setBusy(true);
-    const nowIso = new Date().toISOString();
-    const notesText =
-      handoverNotes.trim() || `All scheduled lab workstation inspections completed in ${handoverShift.lab_name}.`;
-
-    saveShiftOverride(handoverShift.id, {
-      acknowledged_at: handoverShift.acknowledged_at || nowIso,
-      completed_at: nowIso,
-      handover_notes: notesText,
-    });
-    setVersion(v => v + 1);
-
-    try {
-      await api.post(`/shifts/${handoverShift.id}/complete`, { handover_notes: notesText });
-    } catch {
-      // Local workflow state already updated
-    } finally {
-      setNotice(`Shift completed for ${handoverShift.lab_name}. Handover note recorded.`);
-      setHandoverShift(null);
-      setBusy(false);
-      list.load();
+    if (handoverRemaining > 0 && handoverNotes.trim().length < 10) {
+      setError(`${handoverRemaining} workstation(s) were not inspected. Explain why (at least 10 characters).`);
+      return;
     }
+    await runShiftAction(
+      () => api.post(`/shifts/${handoverShift.id}/complete`, { handover_notes: handoverNotes.trim() }),
+      `Shift completed for ${handoverShift.lab_name}. Handover recorded.`,
+      () => setHandoverShift(null),
+    );
   };
 
   const runLabInspection = (s: any, progress: any) => {
-    if (!s.acknowledged_at && user.role === 'assistant') {
-      return; // Locked until acknowledged
-    }
+    if (!canInspect(dutyState(s))) return; // inspections only while On Duty
     const nextAssetParam = progress.nextUnchecked ? `&asset=${progress.nextUnchecked.id}` : '';
     navigate(`/checklists?lab=${s.lab_id}&new=1&shift=${s.id}${nextAssetParam}`);
   };
@@ -229,23 +198,14 @@ export default function Shifts() {
     return findLocation(selectedShift.shift.lab_name || selectedShift.shift.lab_id);
   }, [selectedShift]);
 
-  const targetWorkstations = useMemo(() => {
-    if (!selectedShift) return [];
-    if (selectedShift.progress?.labWorkstations?.length) {
-      return selectedShift.progress.labWorkstations.slice(0, 4);
-    }
-    const loc = selectedLabLoc;
-    const shortTag = loc?.short ? loc.short.replace('Lab ', 'CL-') : 'CL-A';
-    return [1, 2, 3, 4].map(num => ({
-      id: `pc-${shortTag.toLowerCase()}-0${num}`,
-      tag: `PC-${shortTag}-0${num}`,
-      name: `Workstation 0${num}`,
-    }));
-  }, [selectedShift, selectedLabLoc]);
+  const targetWorkstations = useMemo(
+    () => (selectedShift?.progress?.labWorkstations || []) as { id: string; tag: string; name?: string }[],
+    [selectedShift],
+  );
 
   return (
     <>
-      <PageTitle title={user.role === 'admin' ? 'Staff Schedule' : 'Your Shift Schedule'}>
+      <PageTitle title={isAssistant ? 'My Shift Schedule' : 'Shift Schedule'}>
         {user.role === 'admin' && (
           <Button id="assign-shift" variant="primary" onClick={add}>
             <Plus size={16} className="mr-1" />
@@ -256,30 +216,7 @@ export default function Shifts() {
 
       <ErrorBox error={list.error || (!open && error)} retry={list.load} />
 
-      <div
-        className={`listing-toolbar mb-4 flex items-center ${user.role === 'assistant' ? 'justify-between' : 'justify-end'} gap-3`}
-      >
-        {user.role === 'assistant' && (
-          <div className="segmented shift-scope-segmented" role="tablist">
-            <button
-              type="button"
-              className={scopeFilter === 'my' ? 'selected' : ''}
-              onClick={() => setScopeFilter('my')}
-              data-testid="shift-scope-my"
-            >
-              My Shifts
-            </button>
-            <button
-              type="button"
-              className={scopeFilter === 'all' ? 'selected' : ''}
-              onClick={() => setScopeFilter('all')}
-              data-testid="shift-scope-all"
-            >
-              All Lab Shifts
-            </button>
-          </div>
-        )}
-
+      <div className="listing-toolbar mb-4 flex items-center justify-end gap-3">
         <Select id="shift-filter" value={filter} onChange={e => setFilter(e.target.value)}>
           <option value="active">Active Shifts</option>
           <option value="all">All Shifts (Including Cancelled)</option>
@@ -323,27 +260,11 @@ export default function Shifts() {
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
                 {rows.map(s => {
-                  const progress = getLabInspectionProgress(s.lab_id, s.lab_name, checklists.data, assets.data);
-                  const isAcknowledged = Boolean(s.acknowledged_at);
-                  const isCompleted = s.lifecycle === 'completed' || Boolean(s.completed_at);
+                  const progress = getLabInspectionProgress(s.lab_id, s.lab_name, checklists.data, assets.data, s.id);
 
-                  const statusKey =
-                    s.lifecycle === 'cancelled'
-                      ? 'cancelled'
-                      : isCompleted
-                        ? 'completed'
-                        : isAcknowledged
-                          ? 'on_duty'
-                          : 'pending_ack';
-
-                  const statusLabel =
-                    s.lifecycle === 'cancelled'
-                      ? 'Cancelled'
-                      : isCompleted
-                        ? 'Completed'
-                        : isAcknowledged
-                          ? 'On Duty'
-                          : 'Pending';
+                  const duty = dutyState(s);
+                  const statusKey = DUTY_TONE[duty];
+                  const statusLabel = DUTY_LABEL[duty];
 
                   const loc = findLocation(s.lab_name || s.lab_id);
                   const labRoomText = loc?.name || s.lab_name;
@@ -405,7 +326,7 @@ export default function Shifts() {
           </div>
         </div>
       ) : (
-        <Empty text="No scheduled shifts found for this view." />
+        <Empty text={isAssistant ? 'No shifts are assigned to you.' : 'No scheduled shifts found for this view.'} />
       )}
 
       {/* SHIFT DETAILS & OPERATIONAL ACTIONS MODAL */}
@@ -416,24 +337,9 @@ export default function Shifts() {
           const s = selectedShift?.shift;
           if (!s) return 'Shift Details';
           const loc = selectedLabLoc;
-          const isAcknowledged = Boolean(s.acknowledged_at);
-          const isCompleted = s.lifecycle === 'completed' || Boolean(s.completed_at);
-          const statusKey =
-            s.lifecycle === 'cancelled'
-              ? 'cancelled'
-              : isCompleted
-                ? 'completed'
-                : isAcknowledged
-                  ? 'on_duty'
-                  : 'pending_ack';
-          const statusLabel =
-            s.lifecycle === 'cancelled'
-              ? 'Cancelled'
-              : isCompleted
-                ? 'Completed'
-                : isAcknowledged
-                  ? 'On Duty'
-                  : 'Pending Acknowledgement';
+          const duty = dutyState(s);
+          const statusKey = DUTY_TONE[duty];
+          const statusLabel = DUTY_LABEL[duty];
 
           return (
             <div className="flex flex-wrap items-center gap-2.5">
@@ -456,11 +362,10 @@ export default function Shifts() {
           (() => {
             const s = selectedShift.shift;
             const progress = selectedShift.progress;
-            const isAcknowledged = Boolean(s.acknowledged_at);
-            const isCompleted = s.lifecycle === 'completed' || Boolean(s.completed_at);
-            const displayChecked = isAcknowledged ? progress.checked : 0;
-            const percent = isAcknowledged ? progress.percent : 0;
-            const isAllChecked = isAcknowledged && progress.checked >= progress.required;
+            // Everyone sees the whole schedule; only the shift's own assistant can act on it (the API enforces this too).
+            const isOwnShift = user.role === 'assistant' && s.assistant_id === user.id;
+            const displayChecked = progress.checked;
+            const percent = progress.percent;
             const checkedAssetTags = new Set((progress.labChecks || []).map(c => c.asset_tag).filter(Boolean));
             const checkedAssetIds = new Set((progress.labChecks || []).map(c => c.asset_id).filter(Boolean));
 
@@ -514,17 +419,16 @@ export default function Shifts() {
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                       <ClipboardCheck size={14} className="text-slate-400" />
-                      Shift Inspection Scope ({displayChecked} / 4 Workstations)
+                      Workstations on this shift ({displayChecked} / {progress.required} inspected)
                     </span>
-                    {isAcknowledged && !isCompleted && user.role === 'assistant' && (
-                      <span className="text-[11px] text-slate-400">Requires 4 workstations verified</span>
+                    {canInspect(dutyState(s)) && isOwnShift && (
+                      <span className="text-[11px] text-slate-400">Uninspected ones need a reason at handover</span>
                     )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     {targetWorkstations.map(pc => {
-                      const isVerified =
-                        isCompleted || (isAcknowledged && (checkedAssetIds.has(pc.id) || checkedAssetTags.has(pc.tag)));
+                      const isVerified = checkedAssetIds.has(pc.id) || checkedAssetTags.has(pc.tag);
                       return (
                         <div
                           key={pc.id || pc.tag}
@@ -601,7 +505,7 @@ export default function Shifts() {
                     </Button>
                   )}
 
-                  {user.role === 'assistant' && !isAcknowledged && !s.cancelled && (
+                  {isOwnShift && canAcknowledge(dutyState(s)) && (
                     <Button
                       variant="primary"
                       size="sm"
@@ -616,20 +520,22 @@ export default function Shifts() {
                     </Button>
                   )}
 
-                  {user.role === 'assistant' && isAcknowledged && !isCompleted && !s.cancelled && (
+                  {isOwnShift && canHandOver(dutyState(s)) && (
                     <>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        id={`run-shift-inspection-modal-${s.id}`}
-                        onClick={() => {
-                          setSelectedShift(null);
-                          runLabInspection(s, progress);
-                        }}
-                      >
-                        Run Lab Inspection <ArrowRight size={13} className="ml-1 inline" />
-                      </Button>
-                      {isAllChecked && (
+                      {canInspect(dutyState(s)) && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          id={`run-shift-inspection-modal-${s.id}`}
+                          onClick={() => {
+                            setSelectedShift(null);
+                            runLabInspection(s, progress);
+                          }}
+                        >
+                          Run Lab Inspection <ArrowRight size={13} className="ml-1 inline" />
+                        </Button>
+                      )}
+                      {
                         <Button
                           variant="secondary"
                           size="sm"
@@ -641,7 +547,7 @@ export default function Shifts() {
                         >
                           Complete Handover
                         </Button>
-                      )}
+                      }
                     </>
                   )}
 
@@ -660,18 +566,34 @@ export default function Shifts() {
         title="Complete Shift & Submit Handover Note"
         id="shift-handover-dialog"
       >
-        <form onSubmit={submitHandover}>
-          <Field label="Shift Handover Summary" id="shift-handover-notes">
+        <form onSubmit={submitHandover} className="flex flex-col gap-3">
+          {handoverShift && (
+            <p className="text-sm text-slate-700 dark:text-slate-300" data-testid="handover-summary">
+              <strong>
+                {handoverShift.progress.checked}/{handoverShift.progress.required}
+              </strong>{' '}
+              workstations inspected on this shift · <strong>{handoverShift.progress.faults}</strong> fault ticket(s)
+              logged.
+            </p>
+          )}
+          <Field
+            label={
+              handoverRemaining > 0
+                ? 'Why were some workstations not inspected? (required)'
+                : 'Note for the next shift (optional)'
+            }
+            id="shift-handover-notes"
+          >
             <textarea
               id="shift-handover-notes"
               data-testid="shift-handover-notes"
-              rows={4}
-              required
+              rows={3}
               value={handoverNotes}
               onChange={e => setHandoverNotes(e.target.value)}
-              placeholder="Summarize workstation checks, reported hardware/network faults, and notes for the incoming shift…"
+              placeholder={handoverRemaining > 0 ? 'e.g. Lab booked for an exam from 10:00' : ''}
             />
           </Field>
+          <ErrorBox error={error} />
           <div className="form-footer">
             <span>Recorded in campus operational log (MYT)</span>
             <div className="flex items-center gap-2.5">

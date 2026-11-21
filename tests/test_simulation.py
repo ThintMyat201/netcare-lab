@@ -184,6 +184,13 @@ class FakeDB:
 
 
 ADMIN_USER = {"id": "admin", "name": "Alex Morgan", "email": "admin@atlas.demo", "role": "admin", "active": True}
+ENGINEER_USER = {
+    "id": "engineer",
+    "name": "Daniel Reyes",
+    "email": "engineer@atlas.demo",
+    "role": "engineer",
+    "active": True,
+}
 
 
 def test_expanded_inventory_and_lab_variance():
@@ -369,7 +376,7 @@ def test_live_diagnostics_and_remediation_endpoints(monkeypatch):
 
         # Remediate ap-07 and verify it restores to online
         rem = await monitoring.remediate_ap(
-            "ap-07", monitoring.RemediateInput(action="rebalance_channel"), user=ADMIN_USER
+            "ap-07", monitoring.RemediateInput(action="rebalance_channel"), user=ENGINEER_USER
         )
         assert rem["status"] == "online"
         assert rem["asset"]["status"] == "online"

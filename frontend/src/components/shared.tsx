@@ -54,6 +54,11 @@ const STATUS_LABELS: Record<string, string> = {
   missed: 'Pending Acknowledgement',
   pending: 'Pending Acknowledgement',
   upcoming: 'Upcoming',
+  // Shift duty states (lib/duty.ts)
+  awaiting_ack: 'Awaiting Acknowledgement',
+  accepted: 'Acknowledged',
+  handover_due: 'Handover Due',
+  cancelled: 'Cancelled',
   high: 'High Priority',
   medium: 'Medium Priority',
   low: 'Low Priority',

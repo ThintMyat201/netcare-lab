@@ -7,6 +7,7 @@ from .conftest import DEMO_PASSWORD, dump, run
 
 ADMIN = "admin@apu.edu.my"
 ENGINEER = "engineer@apu.edu.my"
+SOFIA = "sofia@apu.edu.my"
 ASSISTANT = "assistant@apu.edu.my"
 MIKA = "mika@apu.edu.my"
 NINA = "nina@apu.edu.my"
@@ -56,8 +57,16 @@ def test_role_permissions_are_enforced_by_the_api(client, login):
 # Checklists
 
 
+def go_on_duty(client, shift_id="shift-seed-0"):
+    """Jamie's seeded shifts: shift-seed-0 is Computing Lab A (pc-01..10), shift-seed-1 Computing Lab B."""
+    response = client.post(f"/api/shifts/{shift_id}/acknowledge")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
 def test_failed_checklist_opens_a_ticket_and_replays_safely(client, login):
     login(ASSISTANT)
+    go_on_duty(client)
     body = {
         "request_id": "req-0001-abcd",
         "asset_id": "pc-05",
@@ -66,7 +75,12 @@ def test_failed_checklist_opens_a_ticket_and_replays_safely(client, login):
     }
     first = client.post("/api/checklists", json=body).json()
     assert first["result"] == "failed" and first["replayed"] is False
+    assert first["shift_id"] == "shift-seed-0"
     assert [t["category"] for t in first["tickets"]] == ["display"]
+    # A device fault found during an inspection is the inspecting assistant's Tier 1 ticket.
+    assert (
+        first["tickets"][0]["assigned_role"] == "assistant" and first["tickets"][0]["assigned_name"] == "Jamie Santos"
+    )
 
     replay = client.post("/api/checklists", json=body).json()
     assert replay["replayed"] is True and replay["id"] == first["id"]
@@ -75,8 +89,22 @@ def test_failed_checklist_opens_a_ticket_and_replays_safely(client, login):
     assert client.post("/api/checklists", json=changed).status_code == 409
 
 
+def test_inspections_require_an_acknowledged_shift_for_that_lab(client, login):
+    login(ASSISTANT)
+    body = {"request_id": "req-duty-0001", "asset_id": "pc-05", "checks": ALL_PASS}
+    assert client.post("/api/checklists", json=body).status_code == 409  # not acknowledged yet
+    go_on_duty(client, "shift-seed-0")
+    assert client.post("/api/checklists", json=body).status_code == 200
+
+    login(MIKA)  # on duty in Computing Lab B (shift-seed-1), which does not cover a Lab A workstation
+    go_on_duty(client, "shift-seed-1")
+    other_lab = {"request_id": "req-duty-0002", "asset_id": "pc-05", "checks": ALL_PASS}
+    assert client.post("/api/checklists", json=other_lab).status_code == 409
+
+
 def test_checklist_needs_all_five_checks_and_a_workstation(client, login):
     login(ASSISTANT)
+    go_on_duty(client)
     partial = {"request_id": "req-0002-abcd", "asset_id": "pc-05", "checks": {"power": "pass"}}
     assert client.post("/api/checklists", json=partial).status_code == 422
     on_ap = {"request_id": "req-0003-abcd", "asset_id": "ap-01", "checks": ALL_PASS}
@@ -109,15 +137,21 @@ def test_repeat_fault_reports_link_to_one_open_ticket(client, login):
 def test_ticket_lifecycle_rules(client, login):
     login(ASSISTANT)
     ticket = client.post("/api/incidents", json=incident()).json()
-    assert client.patch(f"/api/tickets/{ticket['id']}", json={"status": "in_progress"}).status_code == 403
-
-    login(ENGINEER)
     url = f"/api/tickets/{ticket['id']}"
+    assert ticket["assigned_role"] == "assistant" and ticket["assigned_to"] == "assistant"
+
+    # Tier 1 device faults are not engineering work, and not another assistant's ticket.
+    login(ENGINEER)
+    assert client.patch(url, json={"status": "in_progress"}).status_code == 403
+    login(MIKA)
+    assert client.patch(url, json={"status": "in_progress"}).status_code == 403
+
+    login(ASSISTANT)
     long_notes = "Replaced the power supply unit."
     assert client.patch(url, json={"status": "resolved", "resolution_notes": long_notes}).status_code == 409
     started = client.patch(url, json={"status": "in_progress"})
     assert started.status_code == 200, started.text
-    assert started.json()["assigned_name"] == "Daniel Reyes"
+    assert started.json()["assigned_name"] == "Jamie Santos"
     assert client.patch(url, json={"status": "resolved", "resolution_notes": "short"}).status_code == 422
     assert client.patch(url, json={"status": "resolved", "resolution_notes": long_notes}).json()["status"] == "resolved"
     assert client.patch(url, json={"status": "in_progress"}).status_code == 409
@@ -131,6 +165,29 @@ def test_network_faults_route_to_tier_2_with_high_priority(client, login):
     ticket = client.post("/api/incidents", json=incident(category="network")).json()
     assert ticket["tier"].startswith("Tier 2") and ticket["assigned_role"] == "engineer"
     assert ticket["priority"] == "high"
+    # Load-balanced: the engineer with the fewest unresolved tickets gets it.
+    assert ticket["assigned_to"] in {"engineer", "eng-2"}
+    other = client.post("/api/incidents", json=incident(asset_id="pc-07", category="network")).json()
+    assert other["assigned_to"] in {"engineer", "eng-2"} and other["assigned_to"] != ticket["assigned_to"]
+
+
+def test_each_role_sees_only_its_own_queue(client, login):
+    login(ASSISTANT)
+    tier1 = client.post("/api/incidents", json=incident()).json()
+    tier2 = client.post("/api/incidents", json=incident(asset_id="pc-07", category="network")).json()
+    mine = {t["id"] for t in client.get("/api/tickets").json()}
+    assert {tier1["id"], tier2["id"]} <= mine  # assigned to me + reported by me
+
+    login(MIKA)
+    assert tier1["id"] not in {t["id"] for t in client.get("/api/tickets").json()}
+    assert client.get(f"/api/tickets/{tier1['id']}").status_code == 404
+
+    login(ENGINEER if tier2["assigned_to"] == "engineer" else SOFIA)
+    visible = {t["id"] for t in client.get("/api/tickets").json()}
+    assert tier2["id"] in visible and tier1["id"] not in visible
+
+    login(ADMIN)
+    assert {tier1["id"], tier2["id"]} <= {t["id"] for t in client.get("/api/tickets").json()}
 
 
 # Reports
@@ -142,7 +199,6 @@ def test_mean_resolution_time_is_measured_not_invented(client, login):
 
     login(ASSISTANT)
     ticket = client.post("/api/incidents", json=incident()).json()
-    login(ENGINEER)
     client.patch(f"/api/tickets/{ticket['id']}", json={"status": "in_progress"})
     client.patch(
         f"/api/tickets/{ticket['id']}", json={"status": "resolved", "resolution_notes": "Fixed within the test."}
@@ -185,12 +241,104 @@ def test_acknowledge_complete_and_cancel_are_safe_to_repeat(client, login):
         client.post(f"/api/shifts/{shift['id']}/acknowledge").json()["acknowledged_at"] == first_ack["acknowledged_at"]
     )
 
-    done = client.post(f"/api/shifts/{shift['id']}/complete", json={"handover_notes": "All good"}).json()
+    note = "Lab closed for an exam, no inspections."
+    done = client.post(f"/api/shifts/{shift['id']}/complete", json={"handover_notes": note}).json()
     again = client.post(f"/api/shifts/{shift['id']}/complete", json={"handover_notes": "Second try"}).json()
-    assert again["completed_at"] == done["completed_at"] and again["handover_notes"] == "All good"
+    assert again["completed_at"] == done["completed_at"] and done["handover_notes"].endswith(note)
 
     login(ADMIN)
     assert client.post(f"/api/shifts/{shift['id']}/cancel").status_code == 409
+
+
+def test_only_the_assigned_assistant_works_a_shift(client, login):
+    login(ADMIN)
+    shift = add_shift(client, day(2, 8), day(2, 12)).json()  # Nina's shift
+    url = f"/api/shifts/{shift['id']}"
+    assert client.post(f"{url}/acknowledge").status_code == 403  # admins plan, they don't work shifts
+    login(MIKA)
+    assert client.post(f"{url}/acknowledge").status_code == 403
+    login(NINA)
+    assert client.post(f"{url}/complete", json={"handover_notes": "Nothing to report today"}).status_code == 409
+    ack = client.post(f"{url}/acknowledge").json()
+    assert ack["inspected"] == 0 and ack["workstations"] == 10
+    # Uninspected workstations need an explanation before handover.
+    assert client.post(f"{url}/complete", json={"handover_notes": ""}).status_code == 422
+    done = client.post(f"{url}/complete", json={"handover_notes": "Lab booked for exams all morning."})
+    assert done.status_code == 200 and done.json()["handover_notes"].startswith("0/10 workstations inspected")
+
+
+def test_handover_summary_counts_this_shifts_inspections(client, login):
+    login(ASSISTANT)
+    go_on_duty(client)
+    for i, pc in enumerate(["pc-01", "pc-02"]):
+        checks = {**ALL_PASS, "power": "fail"} if i else ALL_PASS
+        body = {"request_id": f"req-handover-{i}", "asset_id": pc, "checks": checks, "notes": "Seen on duty"}
+        assert client.post("/api/checklists", json=body).status_code == 200
+    shift = next(s for s in client.get("/api/shifts").json() if s["id"] == "shift-seed-0")
+    assert (shift["inspected"], shift["workstations"], shift["faults_logged"]) == (2, 10, 1)
+
+
+def test_duty_state_is_the_single_rule_for_both_modules():
+    from core import duty_state
+
+    at = datetime(2026, 11, 21, 10, 0, tzinfo=MYT)
+
+    def shift(start_h, end_h, day=0, **extra):
+        base = datetime(2026, 11, 21, tzinfo=MYT) + timedelta(days=day)
+        return {
+            "start": (base + timedelta(hours=start_h)).isoformat(),
+            "end": (base + timedelta(hours=end_h)).isoformat(),
+            **extra,
+        }
+
+    ack = {"acknowledged_at": "2026-11-21T07:55:00+08:00"}
+    assert duty_state(shift(8, 12, **ack), at) == "on_duty"
+    assert duty_state(shift(16, 20, **ack), at) == "on_duty"  # acknowledged for later today
+    assert duty_state(shift(8, 12, day=1, **ack), at) == "accepted"  # tomorrow: not on duty yet
+    assert duty_state(shift(8, 12, day=-1, **ack), at) == "handover_due"  # yesterday, never handed over
+    assert duty_state(shift(8, 12), at) == "awaiting_ack"
+    assert duty_state(shift(16, 20), at) == "awaiting_ack"
+    assert duty_state(shift(8, 9), at) == "missed"
+    assert duty_state(shift(8, 12, day=2), at) == "upcoming"
+    assert duty_state(shift(8, 12, completed_at="x", **ack), at) == "completed"
+    assert duty_state(shift(8, 12, cancelled=True), at) == "cancelled"
+
+
+def test_shift_list_reports_duty_state_and_inspections_follow_it(client, login):
+    login(ASSISTANT)
+    seeded = next(s for s in client.get("/api/shifts").json() if s["id"] == "shift-seed-0")
+    assert seeded["duty_state"] == "awaiting_ack" and seeded["on_duty"] is False
+    body = {"request_id": "req-follow-0001", "asset_id": "pc-05", "checks": ALL_PASS}
+    assert client.post("/api/checklists", json=body).status_code == 409
+    assert go_on_duty(client)["on_duty"] is True
+    assert client.post("/api/checklists", json=body).status_code == 200
+
+
+def test_inspections_are_refused_on_a_future_or_past_shift(client, login):
+    login(ADMIN)
+    future = add_shift(client, day(1, 8), day(1, 12), assistant_id="asst-4").json()
+    past = add_shift(client, day(-1, 8), day(-1, 12), assistant_id="asst-4").json()
+    login(NINA)
+    assert client.post(f"/api/shifts/{future['id']}/acknowledge").json()["duty_state"] == "accepted"
+    body = {"request_id": "req-future-0001", "asset_id": "pc-05", "checks": ALL_PASS}
+    assert client.post("/api/checklists", json=body).status_code == 409
+    # Yesterday's shift was never acknowledged: it is missed and can no longer be acknowledged.
+    assert client.post(f"/api/shifts/{past['id']}/acknowledge").status_code == 409
+
+
+def test_assistants_see_only_their_own_inspections(client, login):
+    login(ASSISTANT)
+    go_on_duty(client)
+    body = {"request_id": "req-scope-0001", "asset_id": "pc-05", "checks": ALL_PASS}
+    saved = client.post("/api/checklists", json=body).json()
+    assert saved["id"] in {c["id"] for c in client.get("/api/checklists").json()}
+    login(MIKA)
+    assert saved["id"] not in {c["id"] for c in client.get("/api/checklists").json()}
+    assert client.get(f"/api/checklists/{saved['id']}").status_code == 404
+    login(ENGINEER)
+    assert client.get("/api/checklists").json() == []
+    login(ADMIN)
+    assert saved["id"] in {c["id"] for c in client.get("/api/checklists").json()}
 
 
 def test_audit_date_range_filters_in_campus_time(client, login, mock_db):
@@ -226,14 +374,15 @@ def test_audit_date_range_filters_in_campus_time(client, login, mock_db):
 
 
 def test_admin_assigns_tickets_but_only_engineers_work_them(client, login, mock_db):
-    login(ASSISTANT)
-    ticket = client.post("/api/incidents", json=incident()).json()
-    url = f"/api/tickets/{ticket['id']}"
-
     login(ADMIN)
+    # Reported by the admin, so nobody is auto-assigned from an inspection; routing load-balances engineers.
+    ticket = client.post("/api/incidents", json=incident(category="network")).json()
+    url = f"/api/tickets/{ticket['id']}"
+    run(mock_db.tickets.update_one({"id": ticket["id"]}, {"$set": {"assigned_to": None, "assigned_name": None}}))
+
     # Oversight role: no hands-on status changes.
     assert client.patch(url, json={"status": "in_progress"}).status_code == 403
-    # Only active Network Engineers can be assignees.
+    # A Tier 2 ticket can only go to an active Network Engineer.
     assert client.post(f"{url}/assign", json={"assignee_id": "assistant"}).status_code == 422
     assert client.post(f"{url}/assign", json={"assignee_id": "nobody"}).status_code == 422
     assert client.post("/api/tickets/missing/assign", json={"assignee_id": "eng-2"}).status_code == 404
@@ -249,6 +398,8 @@ def test_admin_assigns_tickets_but_only_engineers_work_them(client, login, mock_
     assert again["assigned_name"] == "Daniel Reyes" and again["events"][-1]["action"] == "Reassigned to Daniel Reyes"
     assert run(mock_db.audit.count_documents({"action": "Ticket assigned", "resource_id": ticket["id"]})) == 2
 
+    login(SOFIA)
+    assert client.patch(url, json={"status": "in_progress"}).status_code == 403  # reassigned to Daniel
     login(ENGINEER)
     assert client.post(f"{url}/assign", json={"assignee_id": "eng-2"}).status_code == 403
     assert client.patch(url, json={"status": "in_progress"}).status_code == 200
@@ -257,6 +408,18 @@ def test_admin_assigns_tickets_but_only_engineers_work_them(client, login, mock_
 
     login(ADMIN)
     assert client.post(f"{url}/assign", json={"assignee_id": "eng-2"}).status_code == 409
+
+
+def test_tier_1_tickets_are_assigned_to_assistants(client, login):
+    login(ADMIN)
+    ticket = client.post("/api/incidents", json=incident(asset_id="pc-08")).json()
+    url = f"/api/tickets/{ticket['id']}"
+    assert ticket["assigned_role"] == "assistant"
+    assert client.post(f"{url}/assign", json={"assignee_id": "engineer"}).status_code == 422
+    assigned = client.post(f"{url}/assign", json={"assignee_id": "asst-2"})
+    assert assigned.status_code == 200 and assigned.json()["assigned_name"] == "Mika Flores"
+    login(MIKA)
+    assert client.patch(url, json={"status": "in_progress"}).status_code == 200
 
 
 def test_ticket_notes_cannot_reassign(client, login):

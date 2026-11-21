@@ -7,9 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from core import db, uid, stamp, now, audit, authorize, lease, Document, Input
+from core import db, uid, stamp, audit, authorize, lease, Document, Input, duty_state
 from auth import current
-from inventory import get_asset, get_lab
+from inventory import get_asset
 
 router = APIRouter(prefix='/api')
 
@@ -34,11 +34,6 @@ class TicketPatch(Input):
     resolution_notes: str = Field(default='', max_length=3000)
 
 
-class BatchChecklistInput(Input):
-    lab_id: str
-    notes: str = Field(default='Batch shift verification — all healthy workstations passed.', max_length=1000)
-
-
 class TicketCommentInput(Input):
     comment: str = Field(min_length=2, max_length=2000)
 
@@ -49,11 +44,68 @@ class TicketAssignInput(Input):
 
 
 def ticket_scope(user):
-    return {}
+    """Who sees which tickets: administrators everything; everyone else their own queue.
+
+    Engineers see tickets assigned to them. Assistants see tickets assigned to them plus the ones they reported,
+    so a Tier 2 fault found during an inspection can still be followed (read-only).
+    """
+    if user.get('role') == 'admin':
+        return {}
+    if user.get('role') == 'assistant':
+        return {'$or': [{'assigned_to': user['id']}, {'reporter_ids': user['id']}, {'created_by': user['id']}]}
+    return {'assigned_to': user['id']}
 
 
 def checklist_scope(user):
-    return {}
+    """Administrators audit every inspection; an assistant sees the inspections they made on their own shifts."""
+    return {} if user.get('role') == 'admin' else {'created_by': user['id']}
+
+
+def ticket_role(ticket):
+    """Which role works a ticket: network / access-point faults are Tier 2 (engineers), device faults Tier 1."""
+    if ticket.get('assigned_role') in ('engineer', 'assistant'):
+        return ticket['assigned_role']
+    is_net = ticket.get('category') == 'network' or str(ticket.get('asset_tag', '')).startswith('AP-')
+    return 'engineer' if is_net else 'assistant'
+
+
+async def on_duty_shift(assistant_id, lab_id):
+    """The assistant's shift for this lab that is currently on duty (core.duty_state), if any."""
+    candidates = await db.shifts.find(
+        {'assistant_id': assistant_id, 'lab_id': lab_id, 'cancelled': False, 'completed_at': None},
+        {'_id': 0},
+    ).to_list(50)
+    on_duty = sorted((s for s in candidates if duty_state(s) == 'on_duty'), key=lambda s: s['start'])
+    return on_duty[0] if on_duty else None
+
+
+async def route_assignee(role, asset, reporter):
+    """Automatic routing.
+
+    Tier 2 → the active Network Engineer with the fewest unresolved tickets (ties by name).
+    Tier 1 → the assistant who found it; otherwise whoever is on duty in that lab; otherwise unassigned.
+    """
+    if role == 'engineer':
+        engineers = await db.users.find({'role': 'engineer', 'active': True}, {'_id': 0, 'password_hash': 0}).to_list(
+            50
+        )
+        if not engineers:
+            return None, 'no active Network Engineer'
+        load = {
+            e['id']: await db.tickets.count_documents({'assigned_to': e['id'], 'status': {'$ne': 'resolved'}})
+            for e in engineers
+        }
+        pick = min(engineers, key=lambda e: (load[e['id']], e['name']))
+        return pick, f'fewest open tickets ({load[pick["id"]]})'
+    if reporter.get('role') == 'assistant':
+        return reporter, 'reported during their inspection'
+    candidates = await db.shifts.find(
+        {'lab_id': asset.get('lab_id'), 'cancelled': False, 'completed_at': None}, {'_id': 0}
+    ).to_list(50)
+    shift = next((c for c in sorted(candidates, key=lambda c: c['start']) if duty_state(c) == 'on_duty'), None)
+    if shift:
+        return {'id': shift['assistant_id'], 'name': shift['assistant_name']}, f'on duty in {asset.get("lab_name")}'
+    return None, 'no assistant on duty in this lab'
 
 
 async def open_ticket(asset, category, title, description, user, priority='medium'):
@@ -61,16 +113,17 @@ async def open_ticket(asset, category, title, description, user, priority='mediu
     is_net = category == 'network' or asset.get('kind') == 'AP'
     tier = 'Tier 2 · Network / Connectivity' if is_net else 'Tier 1 · Hardware / Peripheral'
     assigned_role = 'engineer' if is_net else 'assistant'
-    assigned_name = 'Daniel Reyes (Network Engineer)' if is_net else 'Campus Lab Support (Tier 1)'
-    events = [{'actor': user['name'], 'action': 'Ticket opened', 'timestamp': stamp()}]
-    if is_net:
-        events.append(
-            {
-                'actor': 'Atlas Routing Engine',
-                'action': 'Auto-routed to Network Engineer (Tier 2)',
-                'timestamp': stamp(),
-            }
-        )
+    assignee, reason = await route_assignee(assigned_role, asset, user)
+    queue = 'Network Engineer (Tier 2)' if is_net else 'IT Assistant (Tier 1)'
+    events = [
+        {'actor': user['name'], 'action': 'Ticket opened', 'timestamp': stamp()},
+        {
+            'actor': 'Atlas Routing Engine',
+            'action': f'Auto-assigned to {assignee["name"]} · {queue}' if assignee else f'Queued for {queue}',
+            'notes': reason if assignee else f'{reason}; waiting for an administrator to assign.',
+            'timestamp': stamp(),
+        },
+    ]
     counter = await db.counters.find_one_and_update(
         {'key': 'ticket'}, {'$inc': {'value': 1}}, upsert=True, return_document=ReturnDocument.AFTER
     )
@@ -83,7 +136,8 @@ async def open_ticket(asset, category, title, description, user, priority='mediu
         'category': category,
         'tier': tier,
         'assigned_role': assigned_role,
-        'assigned_name': assigned_name,
+        'assigned_to': assignee['id'] if assignee else None,
+        'assigned_name': assignee['name'] if assignee else None,
         'title': title,
         'description': description,
         'status': 'open',
@@ -131,6 +185,12 @@ async def submit_checklist(body: ChecklistInput, user=Depends(current)):
         asset = await get_asset(body.asset_id)
         if asset['kind'] != 'PC':
             raise HTTPException(422, 'Checklists are only available for workstations.')
+        shift = await on_duty_shift(user['id'], asset.get('lab_id'))
+        if not shift:
+            raise HTTPException(
+                409,
+                f'Acknowledge your shift for {asset.get("lab_name", "this lab")} before inspecting its workstations.',
+            )
         tickets = []
         for category, result in body.checks.items():
             if result == 'fail':
@@ -141,13 +201,24 @@ async def submit_checklist(body: ChecklistInput, user=Depends(current)):
                     body.notes or 'Failed during equipment inspection.',
                     user,
                 )
-                tickets.append({'id': t['id'], 'number': t['number'], 'category': category})
+                tickets.append(
+                    {
+                        'id': t['id'],
+                        'number': t['number'],
+                        'category': category,
+                        'tier': t.get('tier'),
+                        'assigned_role': t.get('assigned_role'),
+                        'assigned_name': t.get('assigned_name'),
+                    }
+                )
         row = {
             'id': uid(),
             **body.model_dump(),
             'fingerprint': fingerprint,
             'asset_tag': asset['tag'],
+            'lab_id': asset.get('lab_id'),
             'lab_name': asset['lab_name'],
+            'shift_id': shift['id'],
             'created_by': user['id'],
             'created_by_name': user['name'],
             'created_at': stamp(),
@@ -169,51 +240,6 @@ async def checklists(user=Depends(current)):
         .sort('created_at', -1)
         .to_list(500)
     )
-
-
-@router.post('/checklists/batch')
-async def batch_checklists(body: BatchChecklistInput, user=Depends(current)):
-    await authorize(user, 'checklist')
-    lab = await get_lab(body.lab_id)
-    pcs = (
-        await db.assets.find({'kind': 'PC', 'lab_id': lab['id'], 'archived': False}, {'_id': 0})
-        .sort('tag', 1)
-        .to_list(100)
-    )
-    open_tickets = await db.tickets.find({'lab_name': lab['name'], 'status': {'$ne': 'resolved'}}, {'_id': 0}).to_list(
-        200
-    )
-    faulty_ids = {t['asset_id'] for t in open_tickets}
-    existing_checks = await db.checklists.find({'lab_name': lab['name']}, {'_id': 0}).to_list(500)
-    checked_ids = {c['asset_id'] for c in existing_checks}
-    created = []
-    checks = {'power': 'pass', 'display': 'pass', 'peripherals': 'pass', 'network': 'pass', 'software': 'pass'}
-    for pc in pcs:
-        if pc['id'] in faulty_ids or pc['id'] in checked_ids:
-            continue
-        req_id = f'batch-{pc["id"]}-{int(now().timestamp())}'
-        row = {
-            'id': uid(),
-            'request_id': req_id,
-            'asset_id': pc['id'],
-            'asset_tag': pc['tag'],
-            'lab_id': lab['id'],
-            'lab_name': lab['name'],
-            'checks': checks,
-            'notes': body.notes,
-            'fingerprint': hashlib.sha256(req_id.encode()).hexdigest(),
-            'created_by': user['id'],
-            'created_by_name': user['name'],
-            'created_at': stamp(),
-            'tickets': [],
-            'result': 'passed',
-        }
-        await db.checklists.insert_one(row.copy())
-        created.append(row)
-        if len(created) >= 4:
-            break
-    await audit(user, 'Batch lab inspection completed', f'{lab["name"]} · {len(created)} workstation(s) verified')
-    return {'created': created, 'count': len(created), 'lab_name': lab['name']}
 
 
 @router.get('/checklists/{id}', response_model=Document)
@@ -255,6 +281,17 @@ async def progress(id: str, body: TicketPatch, user=Depends(current)):
     row = await db.tickets.find_one({'id': id}, {'_id': 0})
     if not row:
         raise HTTPException(404, 'Ticket not found.')
+    role = ticket_role(row)
+    if user['role'] != role:
+        await audit(user, 'Access denied', f'{row["number"]} belongs to the {role} queue')
+        queue = 'Network Engineers (Tier 2)' if role == 'engineer' else 'IT Assistants (Tier 1)'
+        raise HTTPException(403, f'This ticket is handled by {queue}.')
+    if row.get('assigned_to') and row['assigned_to'] != user['id']:
+        raise HTTPException(
+            403,
+            f'This ticket is assigned to {row.get("assigned_name") or "someone else"}. '
+            'Ask an administrator to reassign it.',
+        )
     if row['status'] == 'resolved':
         raise HTTPException(409, 'Resolved tickets are read-only. Report a new incident if the fault returns.')
     if row['status'] == body.status:
@@ -263,7 +300,13 @@ async def progress(id: str, body: TicketPatch, user=Depends(current)):
         raise HTTPException(409, 'Start the investigation before resolving this ticket.')
     if body.status == 'resolved' and len(body.resolution_notes.strip()) < 10:
         raise HTTPException(422, 'Resolution notes must contain at least 10 characters.')
-    change = {'status': body.status, 'updated_at': stamp(), 'assigned_to': user['id'], 'assigned_name': user['name']}
+    change = {
+        'status': body.status,
+        'updated_at': stamp(),
+        'assigned_role': role,
+        'assigned_to': user['id'],
+        'assigned_name': user['name'],
+    }
     update = {
         '$set': change,
         '$push': {
@@ -279,7 +322,10 @@ async def progress(id: str, body: TicketPatch, user=Depends(current)):
         change.update(resolution_notes=body.resolution_notes, resolved_at=stamp())
         update['$unset'] = {'active_key': ''}
     result = await db.tickets.find_one_and_update(
-        {'id': id, 'status': row['status']}, update, projection={'_id': 0}, return_document=ReturnDocument.AFTER
+        {'id': id, 'status': row['status'], 'assigned_to': row.get('assigned_to')},
+        update,
+        projection={'_id': 0},
+        return_document=ReturnDocument.AFTER,
     )
     if not result:
         raise HTTPException(409, 'This ticket changed. Refresh and try again.')
@@ -290,7 +336,7 @@ async def progress(id: str, body: TicketPatch, user=Depends(current)):
 @router.post('/tickets/{id}/comment', response_model=Document)
 async def add_ticket_comment(id: str, body: TicketCommentInput, user=Depends(current)):
     await authorize(user, 'view')
-    row = await db.tickets.find_one({'id': id}, {'_id': 0})
+    row = await db.tickets.find_one({'id': id, **ticket_scope(user)}, {'_id': 0})
     if not row:
         raise HTTPException(404, 'Ticket not found.')
     ev = {'actor': user['name'], 'action': 'Troubleshooting note added', 'notes': body.comment, 'timestamp': stamp()}
@@ -306,18 +352,20 @@ async def add_ticket_comment(id: str, body: TicketCommentInput, user=Depends(cur
 
 @router.post('/tickets/{id}/assign', response_model=Document)
 async def assign_ticket(id: str, body: TicketAssignInput, user=Depends(current)):
-    """Administrators hand an open or in-progress incident to an active Network Engineer."""
+    """Administrators hand an incident to an active member of the role that works its tier."""
     await authorize(user, 'assign')
     row = await db.tickets.find_one({'id': id}, {'_id': 0})
     if not row:
         raise HTTPException(404, 'Ticket not found.')
     if row['status'] == 'resolved':
         raise HTTPException(409, 'Resolved tickets are read-only. Report a new incident if the fault returns.')
+    role = ticket_role(row)
     assignee = await db.users.find_one(
-        {'id': body.assignee_id, 'role': 'engineer', 'active': True}, {'_id': 0, 'password_hash': 0}
+        {'id': body.assignee_id, 'role': role, 'active': True}, {'_id': 0, 'password_hash': 0}
     )
     if not assignee:
-        raise HTTPException(422, 'Choose an active Network Engineer to assign this ticket to.')
+        who = 'Network Engineer (Tier 2)' if role == 'engineer' else 'IT Assistant (Tier 1)'
+        raise HTTPException(422, f'Choose an active {who} to assign this ticket to.')
     if row.get('assigned_to') == assignee['id']:
         return row
     previous = row.get('assigned_name') if row.get('assigned_to') else None
@@ -333,7 +381,7 @@ async def assign_ticket(id: str, body: TicketAssignInput, user=Depends(current))
             '$set': {
                 'assigned_to': assignee['id'],
                 'assigned_name': assignee['name'],
-                'assigned_role': 'engineer',
+                'assigned_role': role,
                 'updated_at': stamp(),
             },
             '$push': {'events': event},

@@ -1,4 +1,4 @@
-"""Operational flows over HTTP: sessions, batch inspections, tickets, monitoring tools, cron, startup."""
+"""Operational flows over HTTP: sessions, tickets, monitoring tools, cron, startup."""
 
 import os
 import sys
@@ -52,18 +52,13 @@ def test_profile_password_change(client, login):
 # Inspections and tickets
 
 
-def test_batch_inspection_passes_healthy_pcs_only(client, login):
-    login(ASSISTANT)
-    batch = client.post("/api/checklists/batch", json={"lab_id": "lab-2"}).json()
-    assert 1 <= batch["count"] <= 4
-    assert all(c["result"] == "passed" for c in batch["created"])
-    # pc-14 has an open display ticket from the seed, so the batch must skip it.
-    assert "pc-14" not in {c["asset_id"] for c in batch["created"]}
-    detail = client.get(f"/api/checklists/{batch['created'][0]['id']}").json()
-    assert detail["lab_name"] == "Computing Lab B" and "fingerprint" not in detail
-
-
 def test_ticket_detail_and_troubleshooting_notes(client, login):
+    login(ENGINEER)
+    # Seeded INC-1001 is an unassigned Tier 2 ticket: not in Daniel's queue until an administrator assigns it.
+    assert client.get("/api/tickets/ticket-seed-0").status_code == 404
+    assert client.post("/api/tickets/ticket-seed-0/comment", json={"comment": "Peeking"}).status_code == 404
+    login(ADMIN)
+    assert client.post("/api/tickets/ticket-seed-0/assign", json={"assignee_id": "engineer"}).status_code == 200
     login(ENGINEER)
     assert client.get("/api/tickets/ticket-seed-0").json()["number"] == "INC-1001"
     assert client.get("/api/tickets/missing").status_code == 404
