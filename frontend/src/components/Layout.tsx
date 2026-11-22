@@ -13,7 +13,6 @@ import {
   ChevronRight,
   Bell,
   Menu,
-  FlaskConical,
   Sun,
   Moon,
   ArrowUpRight,
@@ -309,14 +308,6 @@ export const Layout = ({ children }: { children: ReactNode }) => {
           )}
         </nav>
         <div className="sidebar-bottom shrink-0 mt-auto pb-safe">
-          <div className="environment" data-testid="sidebar-heartbeat-badge">
-            <FlaskConical size={18} />
-            <div>
-              <strong>Live Heartbeat Active</strong>
-              <span>Auto-Telemetry & SLA Loop</span>
-            </div>
-            <span className="environment-dot" data-testid="sidebar-heartbeat-dot" />
-          </div>
           <button
             className="user-profile"
             data-testid="open-account"

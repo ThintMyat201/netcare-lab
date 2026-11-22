@@ -227,36 +227,6 @@
   padding-bottom: max(0px, env(safe-area-inset-bottom, 0px));
 }
 
-.environment {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin: 10px 9px 16px;
-  color: var(--muted);
-}
-
-.environment strong {
-  display: block;
-  font-size: 11px;
-  font-weight: 650;
-  color: var(--text);
-}
-
-.environment span {
-  display: block;
-  font-size: 10px;
-  font-weight: 550;
-  margin-top: 4px;
-}
-
-.environment .environment-dot {
-  width: 6px;
-  height: 6px;
-  background: var(--green);
-  border-radius: 50%;
-  margin-left: auto;
-}
-
 .password-eye-btn,
 button.password-eye-btn {
   border: 0 !important;

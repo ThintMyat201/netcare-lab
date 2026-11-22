@@ -6,20 +6,16 @@ import {
   CalendarDays,
   CheckCircle2,
   ClipboardCheck,
-  Download,
-  FileText,
   Inbox,
   Radio,
   Timer,
   Wrench,
 } from 'lucide-react';
-import { Button, ErrorBox, Loading, Select, SectionHead, Status, useData } from '../components/shared';
+import { ErrorBox, Loading, Select, SectionHead, Status, useData } from '../components/shared';
 import { APTable, TrafficChart } from '../components/Telemetry';
 import { ShiftProgress } from '../components/ShiftActions';
 import { useAuth } from '../context';
-import { time } from '../lib/api';
-import { downloadCSV } from '../lib/csv';
-import { dueInfo, DUE_TONE_CLASS, NEXT_STEP, shiftTime, SHIFT_LABEL, TICKET_LABEL } from '../lib/flow';
+import { dueInfo, DUE_TONE_CLASS, NEXT_STEP, shiftTime } from '../lib/flow';
 import { getSharedFleetAps } from '../lib/workflow';
 import { MonitoringSnapshot, Overview } from '../lib/types';
 
@@ -157,41 +153,6 @@ export default function Dashboard() {
         },
       ];
 
-  const exportCSV = () =>
-    downloadCSV('atlas-netcare-dashboard.csv', [
-      ['ATLAS NETCARE - DASHBOARD', `Generated ${time(new Date().toISOString(), true)} MYT`],
-      [],
-      ['TICKETS BY STEP', 'Count'],
-      ...(['new', 'assigned', 'in_progress', 'resolved', 'closed'] as const).map(s => [TICKET_LABEL[s], c[s]]),
-      ['Overdue (not fixed in time)', c.overdue],
-      [],
-      ['OPEN TICKETS', 'Device', 'Lab', 'Status', 'Engineer', 'Due'],
-      ...o.recent_tickets.map(t => [
-        t.number,
-        t.asset_tag,
-        t.lab_name,
-        TICKET_LABEL[t.status],
-        t.assigned_name || 'Not assigned',
-        dueInfo(t)?.text || '',
-      ]),
-      ...(isAdmin
-        ? [
-            [],
-            ['SHIFTS TODAY', 'Assistant', 'Time', 'Status', 'PCs inspected', 'Faults'],
-            ...o.shifts_today.map(s => [
-              s.lab_name,
-              s.assistant_name,
-              shiftTime(s),
-              SHIFT_LABEL[s.state],
-              `${s.inspected}/${s.workstations}`,
-              s.faults,
-            ]),
-          ]
-        : []),
-    ]);
-
-  const exportPDF = () => printDashboard(o);
-
   const aps = fleet.filter(a => lab === 'all' || a.lab_id === lab);
 
   return (
@@ -201,16 +162,6 @@ export default function Dashboard() {
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100" data-testid="page-title">
             Dashboard
           </h1>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button id="export-dashboard-csv" onClick={exportCSV}>
-            <Download size={15} /> CSV
-          </Button>
-          {isAdmin && (
-            <Button id="export-dashboard-pdf" variant="primary" onClick={exportPDF}>
-              <FileText size={15} /> PDF
-            </Button>
-          )}
         </div>
       </header>
 
@@ -417,64 +368,4 @@ export default function Dashboard() {
       </section>
     </div>
   );
-}
-
-const escape = (v: unknown) =>
-  String(v ?? '').replace(/[&<>"]/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch] as string);
-
-/** Admin dashboard as a plain printable page (the browser's "Save as PDF"), matching the Reports PDF. */
-function printDashboard(o: Overview) {
-  const win = window.open('', '_blank');
-  if (!win) {
-    alert('Allow pop-ups for this site to export the PDF.');
-    return;
-  }
-  const table = (head: string[], rows: unknown[][]) =>
-    rows.length
-      ? `<table><thead><tr>${head.map(h => `<th>${escape(h)}</th>`).join('')}</tr></thead><tbody>${rows
-          .map(row => `<tr>${row.map(c => `<td>${escape(c)}</td>`).join('')}</tr>`)
-          .join('')}</tbody></table>`
-      : '<p>None.</p>';
-  const c = o.tickets;
-  const steps = ['new', 'assigned', 'in_progress', 'resolved', 'closed'] as const;
-  win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>atlas-netcare-dashboard</title>
-<style>
-  @page { size: A4; margin: 15mm; }
-  body { font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif; color: #0f172a; font-size: 12px; }
-  h1 { font-size: 20px; margin: 0; } h2 { font-size: 13px; margin: 18px 0 6px; text-transform: uppercase; color: #334155; }
-  p { color: #475569; margin: 4px 0 0; }
-  table { width: 100%; border-collapse: collapse; } th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid #e2e8f0; }
-  th { font-size: 10px; text-transform: uppercase; color: #64748b; }
-</style></head><body>
-<h1>Atlas NetCare · Dashboard</h1>
-<p>Generated ${escape(time(new Date().toISOString(), true))} MYT</p>
-<h2>Tickets by step</h2>
-${table([...steps.map(s => TICKET_LABEL[s]), 'Overdue'], [[...steps.map(s => c[s]), c.overdue]])}
-<h2>Open tickets</h2>
-${table(
-  ['Ticket', 'Device', 'Lab', 'Status', 'Engineer', 'Due'],
-  o.recent_tickets.map(t => [
-    t.number,
-    t.asset_tag,
-    t.lab_name,
-    TICKET_LABEL[t.status],
-    t.assigned_name || 'Not assigned',
-    dueInfo(t)?.text || '',
-  ]),
-)}
-<h2>Shifts today</h2>
-${table(
-  ['Lab', 'Assistant', 'Time', 'Status', 'PCs inspected', 'Faults'],
-  o.shifts_today.map(s => [
-    s.lab_name,
-    s.assistant_name,
-    shiftTime(s),
-    SHIFT_LABEL[s.state],
-    `${s.inspected}/${s.workstations}`,
-    s.faults,
-  ]),
-)}
-<script>window.onload = () => window.print();</script>
-</body></html>`);
-  win.document.close();
 }

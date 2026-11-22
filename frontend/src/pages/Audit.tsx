@@ -1,22 +1,17 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Download, FileText } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { PageTitle, Button, ErrorBox, Loading, Empty, useData } from '../components/shared';
 import { ActivityLogFilters } from '../components/ActivityLogFilters';
-import { time } from '../lib/api';
-import { downloadCSV } from '../lib/csv';
 import {
   AuditFilters,
   DayRange,
   RangePreset,
   applyFilters,
   auditPath,
-  csvRows,
   dayHeading,
   dayKeyOf,
-  exportBaseName,
   formatClock,
   isAlertAction,
-  pdfHtml,
   rangeLabel,
   resolveRange,
   splitReferences,
@@ -65,7 +60,6 @@ export function Audit() {
   const filtersActive = !!filters.search.trim();
   const alerts = rows.filter(a => isAlertAction(a.action)).length;
   const truncated = inRange.length >= SERVER_LIMIT;
-  const exportCtx = { range, filters, totalInRange: inRange.length };
 
   const shown = rows.slice(0, visible);
   const days = useMemo(() => {
@@ -79,21 +73,6 @@ export function Audit() {
   }, [shown]);
   const today = todayKey();
 
-  const exportCSV = () => rows.length && downloadCSV(`${exportBaseName(exportCtx)}.csv`, csvRows(rows));
-
-  const exportPDF = () => {
-    if (!rows.length) return;
-    const win = window.open('', '_blank');
-    if (!win) {
-      alert('Please allow pop-ups to export the activity log as PDF.');
-      return;
-    }
-    win.document.write(pdfHtml(rows, exportCtx, time(new Date().toISOString(), true)));
-    win.document.close();
-    win.focus();
-    setTimeout(() => win.print(), 300);
-  };
-
   const resetAll = () => {
     setFilters(NO_FILTERS);
     setPreset(DEFAULT_PRESET);
@@ -101,16 +80,7 @@ export function Audit() {
 
   return (
     <>
-      <PageTitle title="Activity Log">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button id="export-audit-csv" onClick={exportCSV} disabled={!rows.length}>
-            <Download size={15} /> CSV
-          </Button>
-          <Button id="export-audit-pdf" variant="primary" onClick={exportPDF} disabled={!rows.length}>
-            <FileText size={15} /> PDF
-          </Button>
-        </div>
-      </PageTitle>
+      <PageTitle title="Activity Log" />
 
       <ErrorBox error={error} retry={load} />
 
