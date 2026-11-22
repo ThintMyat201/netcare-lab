@@ -99,8 +99,8 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ open, onClos
         setError('Current Password is required to change your password.');
         return;
       }
-      if (newPassword.length < 6) {
-        setError('New Password must be at least 6 characters.');
+      if (newPassword.length < 10) {
+        setError('New Password must be at least 10 characters.');
         return;
       }
       if (newPassword !== confirmPassword) {
@@ -121,31 +121,9 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ open, onClos
         payload.new_password = newPassword;
       }
 
-      // Call profile patch API
-      let updatedUser = { ...user, name: trimmedName, email: trimmedEmail };
-      try {
-        const res = await api.patch('/auth/profile', payload);
-        if (res.data) {
-          updatedUser = { ...user, ...res.data };
-        }
-      } catch (err) {
-        // Fallback: If direct /auth/profile is not available in mock/demo, also try /users/{id}
-        if (user.role === 'admin' && user.id) {
-          try {
-            const adminPatch: { name: string; email: string; password?: string } = {
-              name: trimmedName,
-              email: trimmedEmail,
-            };
-            if (isChangingPassword) adminPatch.password = newPassword;
-            const res = await api.patch(`/users/${user.id}`, adminPatch);
-            if (res.data) updatedUser = { ...user, ...res.data };
-          } catch {
-            throw err;
-          }
-        } else {
-          throw err;
-        }
-      }
+      // 1. Save through /auth/profile only: it is the endpoint that verifies the current password.
+      const res = await api.patch('/auth/profile', payload);
+      const updatedUser = { ...user, ...res.data };
 
       // 2. Immediately update active user in global state & localStorage
       if (setUser) setUser(updatedUser);
@@ -265,7 +243,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ open, onClos
                 value={newPassword}
                 onChange={setNewPassword}
                 autoComplete="new-password"
-                placeholder="At least 6 characters"
+                placeholder="At least 10 characters"
               />
               <PasswordField
                 id="profile-confirm-password"

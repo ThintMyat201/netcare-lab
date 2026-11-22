@@ -26,7 +26,8 @@
     "test": "craco test",
     "typecheck": "tsc --noEmit --noUnusedLocals",
     "format": "prettier --write \"src/**/*.{js,jsx,ts,tsx,css}\"",
-    "format:check": "prettier --check \"src/**/*.{js,jsx,ts,tsx,css}\""
+    "format:check": "prettier --check \"src/**/*.{js,jsx,ts,tsx,css}\"",
+    "smoke": "node scripts/smoke-test.mjs"
   },
   "browserslist": {
     "production": [

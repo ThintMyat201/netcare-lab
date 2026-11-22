@@ -764,12 +764,24 @@ def test_profile_update_and_audit(monkeypatch):
     )
     fake_db.shifts = FakeCollection([{"id": "s1", "assistant_id": "u1", "assistant_name": "Alex Morgan"}])
     fake_db.audit = FakeCollection()
-    fake_db.sessions = FakeCollection()
+    fake_db.sessions = FakeCollection([{"id": "this-device", "user_id": "u1"}, {"id": "laptop", "user_id": "u1"}])
     monkeypatch.setattr(core, "db", fake_db)
     monkeypatch.setattr(auth, "db", fake_db)
 
+    async def no_rate_limit(request, key):  # the limiter itself is exercised by the HTTP tests
+        return None
+
+    monkeypatch.setattr(auth, "limit", no_rate_limit)
+
     async def _run():
-        dummy_request = type("Req", (), {"client": type("C", (), {"host": "127.0.0.1"})()})()
+        dummy_request = type(
+            "Req",
+            (),
+            {
+                "client": type("C", (), {"host": "127.0.0.1"})(),
+                "state": type("S", (), {"session_id": "this-device"})(),
+            },
+        )()
         current_user = {"id": "u1", "name": "Alex Morgan", "email": "alex@atlas.demo", "role": "admin"}
 
         # 1. Update name and email
@@ -793,5 +805,7 @@ def test_profile_update_and_audit(monkeypatch):
         )
         aud2 = await fake_db.audit.find_one({"action": "Updated account password"})
         assert aud2 is not None
+        # The other device is signed out; this one stays signed in.
+        assert [s["id"] for s in fake_db.sessions.docs] == ["this-device"]
 
     asyncio.run(_run())

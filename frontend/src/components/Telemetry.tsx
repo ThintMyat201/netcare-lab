@@ -173,7 +173,9 @@ export const TrafficChart = ({ history, title = 'Network Traffic & Load', height
         </div>
         <div className="w-full overflow-hidden flex-1 flex flex-col justify-center min-h-0">
           <div data-testid="network-activity-chart" className="traffic-chart w-full min-w-0" style={{ height }}>
-            <ResponsiveContainer width="100%" height="100%">
+            {/* Recharts starts at -1×-1 until it measures the box; start from the known height so the first
+                frame is drawable (no "width(-1) and height(-1)" console warning). */}
+            <ResponsiveContainer width="100%" height="100%" initialDimension={{ width: 1, height }}>
               <AreaChart key={period} data={filtered} margin={{ top: 10, right: 4, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id={`clientsFill-${chartId}`} x1="0" y1="0" x2="0" y2="1">

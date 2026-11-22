@@ -40,7 +40,6 @@ import {
   AP_LOCATION_GROUPS,
 } from '../lib/workflow';
 import {
-  apIndex,
   baselineApMetrics,
   buildSimulationFleet,
   buildHealthyFleet,
@@ -159,24 +158,18 @@ export default function Monitoring() {
           last_seen: a.last_seen || res.data?.asset?.last_seen || new Date().toISOString(),
         },
       });
-    } catch {
-      const nowMs = Date.now();
-      const syntheticHistory = Array.from({ length: 12 }, (_, idx) => {
-        const ptIso = new Date(nowMs - (11 - idx) * 5 * 60 * 1000).toISOString();
-        const stepped = stepApMetrics(a, idx, idx + 1, ptIso);
-        return {
-          timestamp: ptIso,
-          clients: stepped.clients ?? 0,
-          throughput: stepped.throughput ?? 0,
-          load: stepped.load,
-          latency: stepped.latency,
-          status: stepped.status,
-        };
-      });
-      setDetail({
-        asset: { ...a, last_seen: a.last_seen || new Date().toISOString() },
-        history: syntheticHistory,
-      });
+    } catch (e) {
+      setLocalError(`Could not load this access point's telemetry history. ${errorText(e)}`);
+    }
+  };
+
+  /** The dashboard updates on screen at once; say so if the server did not record it (no alerts or tickets). */
+  const reportSimulationFailure = (results: PromiseSettledResult<unknown>[]) => {
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    if (failed) {
+      setLocalError(
+        `The change shows on screen, but the server did not save it, so no alerts or tickets were created. ${errorText(failed.reason)}`,
+      );
     }
   };
 
@@ -187,35 +180,8 @@ export default function Monitoring() {
     try {
       const res = await api.post(`/monitoring/${ap.id}/diagnose`);
       setDiagResult(res.data);
-    } catch {
-      const st = ap.status || 'online';
-      const loss = st === 'offline' ? 100 : st === 'congested' ? 8 : st === 'stale' ? 20 : 0;
-      const avgRtt = st === 'offline' ? null : st === 'congested' ? ap.latency || 126 : ap.latency || 12;
-      setDiagResult({
-        asset_id: ap.id,
-        tag: ap.tag,
-        ip: ap.ip,
-        status: st,
-        packets_sent: 5,
-        packets_received: Math.round(5 * (1 - loss / 100)),
-        packet_loss_pct: loss,
-        rtt_min_ms: avgRtt ? Math.max(4, Math.round((avgRtt - 2.4) * 10) / 10) : null,
-        rtt_avg_ms: avgRtt,
-        rtt_max_ms: avgRtt ? Math.round((avgRtt + 5.8) * 10) / 10 : null,
-        poe_draw_watts: st === 'offline' ? 0 : st === 'congested' ? 22.8 : 15.6,
-        poe_status: st === 'offline' ? 'No Power / Link Down' : '802.3at PoE+ Nominal',
-        channel_5ghz: st === 'congested' ? 'Ch 149 (80 MHz · High DFS Contention)' : 'Ch 36 (80 MHz · Clean)',
-        snr_db: st === 'offline' ? null : st === 'congested' ? 18 : 35,
-        switch_port: `SW-${(ap.lab_id || 'LAB1').toUpperCase().replace('-', '')}-Gi1/0/${apIndex(ap.id)}`,
-        summary:
-          st === 'offline'
-            ? '100% ICMP packet loss. Switch port reports PoE link down.'
-            : st === 'congested'
-              ? 'Elevated airtime utilization and packet retransmissions on 5GHz radio.'
-              : st === 'stale'
-                ? 'ICMP reachable with intermittent SNMP/telemetry agent timeout.'
-                : '0% packet loss, healthy PoE power draw, and optimal SNR.',
-      });
+    } catch (e) {
+      setLocalError(`Diagnostics could not run. ${errorText(e)}`);
     } finally {
       setRunningDiag(false);
     }
@@ -460,7 +426,7 @@ export default function Monitoring() {
     ]);
 
     try {
-      await Promise.allSettled([
+      const results = await Promise.allSettled([
         api.post('/simulation', { asset_id: 'ap-07', scenario: 'congestion' }),
         api.post('/simulation', { asset_id: 'ap-10', scenario: 'congestion' }),
         api.post('/simulation', { asset_id: 'ap-03', scenario: 'congestion' }),
@@ -468,8 +434,7 @@ export default function Monitoring() {
         api.post('/simulation', { asset_id: 'ap-04', scenario: 'outage' }),
         api.post('/simulation', { asset_id: 'ap-08', scenario: 'outage' }),
       ]);
-    } catch {
-      // Best-effort backend notification
+      reportSimulationFailure(results);
     } finally {
       setBusySimulation(false);
     }
@@ -515,9 +480,9 @@ export default function Monitoring() {
     ]);
 
     try {
-      await api.post('/simulation', { asset_id: 'all', scenario: 'normal' });
-    } catch {
-      // Best-effort backend notification
+      reportSimulationFailure(
+        await Promise.allSettled([api.post('/simulation', { asset_id: 'all', scenario: 'normal' })]),
+      );
     } finally {
       setBusySimulation(false);
     }

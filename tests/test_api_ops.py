@@ -6,11 +6,7 @@ import sys
 import pytest
 
 from .conftest import DEMO_PASSWORD, run
-
-ADMIN = "admin@apu.edu.my"
-ENGINEER = "engineer@apu.edu.my"
-ASSISTANT = "assistant@apu.edu.my"
-
+from .helpers import ADMIN, ASSISTANT, ENGINEER
 
 # Sessions and profile
 
@@ -157,3 +153,17 @@ def test_reset_refuses_a_database_without_the_demo_suffix(mock_db, monkeypatch):
     with pytest.raises(SystemExit, match="REFUSED"):
         run(reset_demo.run())
     assert run(mock_db.users.count_documents({})) == 9
+
+
+def test_unexpected_errors_are_clean_json_the_browser_can_read(client, login, monkeypatch):
+    import reporting
+
+    def broken(tickets):
+        raise RuntimeError("database hiccup")
+
+    monkeypatch.setattr(reporting, "ticket_counts", broken)
+    login(ADMIN)
+    response = client.get("/api/overview", headers={"Origin": "http://localhost:3000"})
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Something went wrong on the server. Please try again."}
+    assert response.headers["access-control-allow-origin"] == "http://localhost:3000"

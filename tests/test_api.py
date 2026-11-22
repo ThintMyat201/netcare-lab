@@ -8,60 +8,26 @@ The workflow under test (docs/ROLE_WORKFLOWS.md):
 
 import uuid
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 from .conftest import DEMO_PASSWORD, dump, run
 
-ADMIN = "admin@apu.edu.my"
-ENGINEER = "engineer@apu.edu.my"  # Daniel Reyes, id "engineer"
-SOFIA = "sofia@apu.edu.my"  # Sofia Cruz, id "eng-2"
-ASSISTANT = "assistant@apu.edu.my"  # Jamie Santos: seeded shift-seed-0 in Computing Lab A (pc-01..10), now
-MIKA = "mika@apu.edu.my"  # Mika Flores: seeded shift-seed-1 in Computing Lab B (pc-11..20), now
-NINA = "nina@apu.edu.my"  # Nina Ramos, id "asst-4": no seeded shifts
-MYT = ZoneInfo("Asia/Kuala_Lumpur")
-ALL_PASS = {"power": "pass", "display": "pass", "peripherals": "pass", "network": "pass", "software": "pass"}
-
-
-def day(offset_days, hour):
-    """A naive campus-local timestamp, the way the roster form sends it."""
-    base = datetime.now(MYT).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
-    return (base + timedelta(days=offset_days, hours=hour)).isoformat()
-
-
-def from_now(minutes):
-    return (datetime.now(MYT) + timedelta(minutes=minutes)).isoformat()
-
-
-def add_shift(client, start, end, assistant_id="asst-4", lab_id="lab-1"):
-    return client.post("/api/shifts", json={"assistant_id": assistant_id, "lab_id": lab_id, "start": start, "end": end})
-
-
-def start_shift(client, shift_id="shift-seed-0"):
-    response = client.post(f"/api/shifts/{shift_id}/start")
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
-def inspect(client, pc, fail=(), notes="", key=None):
-    body = {
-        "request_id": key or f"req-{uuid.uuid4()}",
-        "asset_id": pc,
-        "checks": {**ALL_PASS, **{check: "fail" for check in fail}},
-        "notes": notes,
-    }
-    return client.post("/api/checklists", json=body)
-
-
-def report(client, pc="pc-05", fail=("display",), notes="Screen stays black after boot."):
-    """An on-duty assistant fails a check: the fault arrives as a ticket in the administrator's New queue."""
-    response = inspect(client, pc, fail, notes)
-    assert response.status_code == 200, response.text
-    return response.json()["ticket"]
-
-
-def act(client, ticket_id, step, **body):
-    return client.post(f"/api/tickets/{ticket_id}/{step}", json=body)
-
+from .helpers import (
+    ADMIN,
+    ENGINEER,
+    SOFIA,
+    ASSISTANT,
+    MIKA,
+    NINA,
+    MYT,
+    ALL_PASS,
+    day,
+    from_now,
+    add_shift,
+    start_shift,
+    inspect,
+    report,
+    act,
+)
 
 # Sign-in
 
@@ -98,6 +64,58 @@ def test_each_role_can_only_do_its_own_part(client, login):
     assert client.post("/api/shifts/shift-seed-0/start").status_code == 403  # administrators do no hands-on work
     assert inspect(client, "pc-05").status_code == 403
     assert act(client, "ticket-seed-1", "resolve", notes="Replaced the monitor cable.").status_code == 403
+
+
+NETWORK_ENDPOINTS = ["/api/monitoring", "/api/monitoring/ap-01/history", "/api/alerts", "/api/assets", "/api/labs"]
+
+
+def test_assistants_cannot_read_network_data_through_the_api(client, login):
+    # The UI hides Monitoring and Inventory from IT Assistants; the API must refuse them too.
+    login(ASSISTANT)
+    for path in [*NETWORK_ENDPOINTS, "/api/locations"]:
+        assert client.get(path).status_code == 403, path
+    assert client.post("/api/monitoring/ap-01/diagnose").status_code == 403
+    assert client.post("/api/tickets/ticket-seed-1/comment", json={"comment": "Any news?"}).status_code == 403
+    assert client.get("/api/shifts").status_code == 200  # their own work is still there
+    login(ENGINEER)
+    for path in NETWORK_ENDPOINTS:
+        assert client.get(path).status_code == 200, path
+
+
+def test_profile_password_change_needs_the_real_current_password(client, login):
+    login(ASSISTANT)
+    for guess in ["demo", "Demo1234!", "AtlasOwner2026!"]:  # fallbacks that used to be accepted in the demo
+        change = {"current_password": guess, "new_password": "Takeover2026!"}
+        assert client.patch("/api/auth/profile", json=change).status_code == 400, guess
+    short = {"current_password": DEMO_PASSWORD, "new_password": "short1"}
+    assert client.patch("/api/auth/profile", json=short).status_code == 422
+
+
+def test_owner_sign_in_details_are_changed_only_by_the_owner(client, login):
+    login(ADMIN)
+    assert client.patch("/api/users/owner", json={"password": "Takeover2026!"}).status_code == 409
+    assert client.patch("/api/users/owner", json={"email": "attacker@apu.edu.my"}).status_code == 409
+    assert client.patch("/api/users/owner", json={"name": "Campus Owner (IT)"}).status_code == 200
+    # An administrator's own password goes through Profile, which checks the current one.
+    assert client.patch("/api/users/admin", json={"password": "NoCheck2026!"}).status_code == 409
+
+
+def test_malformed_requests_are_rejected_cleanly(client, login):
+    unknown_field = {"email": ADMIN, "password": DEMO_PASSWORD, "is_admin": True}
+    assert client.post("/api/auth/login", json=unknown_field).status_code == 422
+    assert client.post("/api/auth/login", json={"email": {"$ne": ""}, "password": "x"}).status_code == 422
+    login(ADMIN)
+    for days in ["0", "-5", "99999999999"]:
+        assert client.get(f"/api/reports?days={days}").status_code == 422, days
+    assert client.get("/api/reports?days=7").status_code == 200
+
+
+def test_equipment_with_open_work_cannot_be_deleted(client, login):
+    login(ADMIN)
+    fault = {"asset_id": "pc-05", "category": "power", "title": "No power", "description": "Dead PC, no lights."}
+    number = client.post("/api/tickets", json=fault).json()["number"]
+    blocked = client.delete("/api/assets/pc-05")
+    assert blocked.status_code == 409 and number in blocked.json()["detail"]
 
 
 # Shift Schedule

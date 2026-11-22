@@ -25,10 +25,11 @@ node_modules/
 dist/
 dist
 
-# Environment files and secrets
+# Environment files and secrets (the .env.example templates hold no real values and are committed)
 .env
 .env.*
 *.env
+!.env.example
 *token.json*
 *credentials.json*
 *.key

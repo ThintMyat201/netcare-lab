@@ -305,5 +305,5 @@ export interface Diagnosis {
 
 /** FastAPI error body: a message, or a list of validation errors. */
 export interface ApiErrorBody {
-  detail?: string | { msg: string }[];
+  detail?: string | { msg: string; loc?: (string | number)[] }[];
 }

@@ -77,4 +77,4 @@ Sign in as Assistant again → **End Shift**. The summary is written by the syst
 | How are the rules enforced? | In the API, not just the screens: each role has a permission set (`backend/core.py → PERMS`), and every action checks the ticket's or shift's current state. A wrong action returns 403 or 409. |
 | What if two admins click at once? | Status changes are conditional on the state the user saw. The second click gets *"Someone else just changed this ticket"* instead of overwriting it. |
 | A dropped connection while saving an inspection? | Each inspection has a unique key; resending it is confirmed, never saved twice. |
-| How do you know it works? | 74 automated tests cover every rule (`backend/.venv/bin/pytest`), including the whole lifecycle from report to verified fix. |
+| How do you know it works? | 138 automated tests cover every rule (`backend/.venv/bin/pytest`), including the whole lifecycle from report to verified fix; `tests/test_critical_flows.py -v` reads as the spec. `npm run smoke` drives every page in a real browser and fails on any console error. |

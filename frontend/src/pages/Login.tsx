@@ -5,26 +5,28 @@ import { useAuth } from '../context';
 import { Logo, Button, Field, ErrorBox } from '../components/shared';
 import { api, errorText } from '../lib/api';
 
+// Quick demo access. Passwords come from .env (REACT_APP_DEMO_*), not the source code; without them the buttons
+// fill in only the email. The backend must run with DEMO_MODE=true for these accounts to exist.
 const DEMO_ACCOUNTS = [
   {
     id: 'owner',
     label: 'Administrator',
     email: 'owner@apu.edu.my',
-    password: 'OwnerSecure2026!',
+    password: process.env.REACT_APP_DEMO_OWNER_PASSWORD || '',
     icon: ShieldCheck,
   },
   {
     id: 'engineer',
     label: 'Engineer',
     email: 'engineer@apu.edu.my',
-    password: 'AtlasDemo2026',
+    password: process.env.REACT_APP_DEMO_PASSWORD || '',
     icon: Network,
   },
   {
     id: 'assistant',
     label: 'Assistant',
     email: 'assistant@apu.edu.my',
-    password: 'AtlasDemo2026',
+    password: process.env.REACT_APP_DEMO_PASSWORD || '',
     icon: ClipboardCheck,
   },
 ] as const;
@@ -40,7 +42,6 @@ export default function Login() {
   const [notice, setNotice] = useState('');
 
   if (user) {
-    console.log('[Login Page] Active user detected, navigating to root:', user.email);
     return <Navigate to="/" replace />;
   }
 
@@ -58,15 +59,11 @@ export default function Login() {
     setError('');
     try {
       if (recover) {
-        console.log('[Login Form] Requesting password recovery for:', email);
         setNotice((await api.post('/auth/forgot-password', { email })).data.message);
       } else {
-        console.log('[Login Form] Submitting authentication request for:', email);
         await login({ email, password });
-        console.log('[Login Form] Login call completed.');
       }
     } catch (e) {
-      console.error('[Login Form] Sign in submission failed:', e);
       setError(errorText(e));
     } finally {
       setBusy(false);

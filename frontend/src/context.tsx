@@ -1,5 +1,5 @@
 import { createContext, ReactNode, useContext, useEffect, useState } from 'react';
-import { api, errorStatus } from './lib/api';
+import { api, clearTokens, errorStatus, readToken, refreshSession, SessionTokens, storeTokens } from './lib/api';
 import { User } from './lib/types';
 
 export type LoginBody = { email: string; password: string } | { role: string };
@@ -15,8 +15,6 @@ export interface AuthContextValue {
 
 const STORAGE_KEYS = {
   USER: 'atlas_user',
-  TOKEN: 'atlas_token',
-  REFRESH: 'atlas_refresh_token',
   LOGGED_OUT: 'atlas-logged-out',
   LEGACY_USER: 'atlas_current_user',
 };
@@ -32,24 +30,15 @@ export const getStoredUser = (): User | null => {
     if (parsed && typeof parsed === 'object' && parsed.id && parsed.role) {
       return parsed;
     }
-  } catch (err) {
-    console.warn('[Auth] Failed to parse stored user profile:', err);
+  } catch {
+    // a corrupt or blocked entry: treat as signed out
   }
   return null;
 };
 
-export const saveUserSession = (userData: User & { token?: string; access_token?: string; refresh_token?: string }) => {
+export const saveUserSession = (userData: User & SessionTokens) => {
+  storeTokens(userData);
   try {
-    const token = userData.token || userData.access_token;
-    if (token) {
-      sessionStorage.setItem(STORAGE_KEYS.TOKEN, token);
-      localStorage.setItem(STORAGE_KEYS.TOKEN, token);
-    }
-    if (userData.refresh_token) {
-      sessionStorage.setItem(STORAGE_KEYS.REFRESH, userData.refresh_token);
-      localStorage.setItem(STORAGE_KEYS.REFRESH, userData.refresh_token);
-    }
-
     const cleanUser: User = {
       id: userData.id,
       name: userData.name,
@@ -64,22 +53,19 @@ export const saveUserSession = (userData: User & { token?: string; access_token?
     localStorage.setItem(STORAGE_KEYS.USER, userStr);
     localStorage.setItem(STORAGE_KEYS.LEGACY_USER, userStr);
     sessionStorage.removeItem(STORAGE_KEYS.LOGGED_OUT);
-  } catch (err) {
-    console.warn('[Auth] Failed to persist session to storage:', err);
+  } catch {
+    // storage blocked: the session lasts until the tab closes
   }
 };
 
 export const clearUserSession = () => {
+  clearTokens();
   try {
     sessionStorage.removeItem(STORAGE_KEYS.USER);
-    sessionStorage.removeItem(STORAGE_KEYS.TOKEN);
-    sessionStorage.removeItem(STORAGE_KEYS.REFRESH);
     localStorage.removeItem(STORAGE_KEYS.USER);
-    localStorage.removeItem(STORAGE_KEYS.TOKEN);
-    localStorage.removeItem(STORAGE_KEYS.REFRESH);
     localStorage.removeItem(STORAGE_KEYS.LEGACY_USER);
-  } catch (err) {
-    console.warn('[Auth] Failed to clear storage:', err);
+  } catch {
+    // storage blocked: nothing was stored
   }
 };
 
@@ -92,11 +78,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     if (sessionStorage.getItem(STORAGE_KEYS.LOGGED_OUT) === 'true') {
       return null;
     }
-    const initial = getStoredUser();
-    if (initial) {
-      console.log('[AuthContext] Restored active session from storage:', initial.email, 'Role:', initial.role);
-    }
-    return initial;
+    return getStoredUser();
   });
 
   const [ready, setReady] = useState(false);
@@ -107,7 +89,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     (async () => {
       const isLoggedOut = sessionStorage.getItem(STORAGE_KEYS.LOGGED_OUT) === 'true';
       if (isLoggedOut) {
-        console.log('[AuthContext] Explicit logout marker found; bypassing session re-verification.');
         if (live) {
           setUser(null);
           setReady(true);
@@ -116,46 +97,36 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       }
 
       const stored = getStoredUser();
-      console.log('[AuthContext] Verifying current session with server. Local user:', stored?.email || 'none');
-
+      // A first visit, or after signing out: nothing to restore, so go straight to the sign-in page instead of
+      // asking the server (that request could only fail with 401 and show as an error in the console).
+      if (!stored && !readToken('access') && !readToken('refresh')) {
+        if (live) setReady(true);
+        return;
+      }
       try {
         const r = await api.get<User>('/auth/me');
-        console.log('[AuthContext] /auth/me verification succeeded:', r.data.email, 'Role:', r.data.role);
         if (live) {
           saveUserSession(r.data);
           setUser(r.data);
         }
       } catch (e) {
         const status = errorStatus(e);
-        console.warn('[AuthContext] /auth/me check failed with status:', status, e);
-
         if (status === 401) {
-          // Attempt token refresh recovery
+          // The access token expired: try the refresh token before asking the user to sign in again.
           try {
-            console.log('[AuthContext] Attempting refresh token recovery...');
-            const refreshToken =
-              sessionStorage.getItem(STORAGE_KEYS.REFRESH) || localStorage.getItem(STORAGE_KEYS.REFRESH);
-            const headers: Record<string, string> = {};
-            if (refreshToken) {
-              headers['X-Refresh-Token'] = refreshToken;
-              headers['Authorization'] = `Bearer ${refreshToken}`;
-            }
-            const refreshed = await api.post<User>('/auth/refresh', {}, { headers });
-            console.log('[AuthContext] Refresh recovery succeeded:', refreshed.data.email);
+            const refreshed = await refreshSession();
             if (live) {
               saveUserSession(refreshed.data);
               setUser(refreshed.data);
             }
-          } catch (refreshErr) {
-            console.warn('[AuthContext] Refresh recovery failed:', refreshErr);
+          } catch {
             if (live) {
               clearUserSession();
               setUser(null);
             }
           }
         } else if (stored && (status === undefined || status >= 500)) {
-          // Server might be sleeping (Render free tier) or temporary network hiccup: preserve stored session
-          console.log('[AuthContext] Server sleeping or network hiccup; retaining local session for:', stored.email);
+          // The server is waking up or the network dropped: keep the stored session rather than sign out.
           if (live) setUser(stored);
         }
       } finally {
@@ -164,7 +135,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     })();
 
     const handleSessionExpired = () => {
-      console.warn('[AuthContext] session-expired event received; clearing auth state.');
       clearUserSession();
       setUser(null);
     };
@@ -176,44 +146,27 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     };
   }, []);
 
+  // Errors propagate to the sign-in form, which shows them; nothing is logged (the request holds the password).
   const login = async (body: LoginBody, demo = false) => {
-    console.log('[AuthContext] Initiating sign-in:', demo ? 'demo' : 'credentials', body);
-    try {
-      const endpoint = demo ? '/auth/demo' : '/auth/login';
-      const r = await api.post<User & { token?: string; access_token?: string; refresh_token?: string }>(
-        endpoint,
-        body,
-      );
-
-      console.log('[AuthContext] Server answered sign-in with 200 OK:', r.data);
-      const userData = r.data;
-
-      if (!userData || !userData.id || !userData.role) {
-        console.error('[AuthContext] Malformed user object in response:', userData);
-        throw new Error('Received invalid user credentials structure from server.');
-      }
-
-      saveUserSession(userData);
-      sessionStorage.removeItem(STORAGE_KEYS.LOGGED_OUT);
-      setUser(userData);
-      console.log('[AuthContext] User state committed for:', userData.email, 'Role:', userData.role);
-    } catch (err) {
-      console.error('[AuthContext] Sign-in failed:', err);
-      throw err;
+    const r = await api.post<User & SessionTokens>(demo ? '/auth/demo' : '/auth/login', body);
+    const userData = r.data;
+    if (!userData?.id || !userData.role) {
+      throw new Error('The server sent an unexpected sign-in response. Please try again.');
     }
+    saveUserSession(userData);
+    sessionStorage.removeItem(STORAGE_KEYS.LOGGED_OUT);
+    setUser(userData);
   };
 
   const logout = async () => {
-    console.log('[AuthContext] Performing user logout...');
     try {
       await api.post('/auth/logout');
-    } catch (e) {
-      console.warn('[AuthContext] Backend logout request error (proceeding with local cleanup):', e);
+    } catch {
+      // the server could not be reached: signing out locally is still what the user asked for
     } finally {
       sessionStorage.setItem(STORAGE_KEYS.LOGGED_OUT, 'true');
       clearUserSession();
       setUser(null);
-      console.log('[AuthContext] Local session cleared.');
     }
   };
 
