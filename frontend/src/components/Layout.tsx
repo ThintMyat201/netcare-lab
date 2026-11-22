@@ -74,9 +74,10 @@ const getNavigation = (role: string): NavGroup[] => {
       {
         label: 'OPERATIONS',
         items: [
+          ['/', 'Dashboard', LayoutDashboard],
           ['/shifts', 'My Shifts', CalendarDays],
           ['/checklists', 'Equipment Checklist', ClipboardCheck],
-          ['/', 'My Activity', ScrollText],
+          ['/activity', 'My Activity', ScrollText],
         ],
       },
     ];

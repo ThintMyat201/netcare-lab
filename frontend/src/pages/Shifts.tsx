@@ -17,7 +17,7 @@ import {
   Status,
   useData,
 } from '../components/shared';
-import { EndShiftModal, MyShiftCard, ShiftProgress, startShift } from '../components/ShiftActions';
+import { EndShiftModal, ShiftProgress, startShift } from '../components/ShiftActions';
 
 type Tab = 'today' | 'upcoming' | 'history' | 'all';
 const TABS: [Tab, string][] = [
@@ -100,8 +100,6 @@ export default function Shifts() {
           </Button>
         )}
       </PageTitle>
-
-      {!isAdmin && <MyShiftCard shifts={list.data} onChanged={list.load} />}
 
       <ErrorBox error={list.error || error} retry={list.error ? list.load : undefined} />
       {notice && (

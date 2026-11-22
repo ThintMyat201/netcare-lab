@@ -5,6 +5,7 @@ import { AuthProvider, useAuth } from './context';
 import { Layout } from './components/Layout';
 import { Loading } from './components/shared';
 import Dashboard from './pages/Dashboard';
+import AssistantDashboard from './pages/AssistantDashboard';
 import Login from './pages/Login';
 import Monitoring from './pages/Monitoring';
 import Checklists from './pages/Checklists';
@@ -41,12 +42,13 @@ const Protected = () => {
     <Layout>
       <Routes>
         {/* IT Assistants land on their own Daily Activity Log instead of the campus dashboard. */}
-        <Route path="/" element={isAssistant ? <MyActivity /> : <Dashboard />} />
+        <Route path="/" element={isAssistant ? <AssistantDashboard /> : <Dashboard />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         {isAssistant ? (
           <>
             <Route path="/shifts" element={<Shifts />} />
             <Route path="/checklists" element={<Checklists />} />
+            <Route path="/activity" element={<MyActivity />} />
             {/* Assistants find and report faults; Network Engineers fix them, so there is no ticket queue here. */}
             <Route path="/tickets" element={<Navigate to="/" replace />} />
             <Route path="/monitoring" element={<Navigate to="/" replace />} />

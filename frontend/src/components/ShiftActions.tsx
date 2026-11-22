@@ -1,10 +1,9 @@
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { CheckCheck, ClipboardCheck, LogIn, LogOut } from 'lucide-react';
+import { CheckCheck } from 'lucide-react';
 import { api, errorText } from '../lib/api';
-import { announceWorkflowChange, currentShift, shiftWhen, startHint } from '../lib/flow';
+import { announceWorkflowChange, shiftWhen } from '../lib/flow';
 import { Shift } from '../lib/types';
-import { Button, ErrorBox, Field, Modal, Status } from './shared';
+import { Button, ErrorBox, Field, Modal } from './shared';
 
 /** "7/10 PCs" with a bar, and how many had a fault. */
 export function ShiftProgress({ shift }: { shift: Pick<Shift, 'inspected' | 'workstations' | 'faults'> }) {
@@ -107,122 +106,5 @@ export function EndShiftModal({ shift, onClose, onEnded }: EndProps) {
         </form>
       )}
     </Modal>
-  );
-}
-
-type CardProps = {
-  shifts: Shift[] | null;
-  onChanged: () => void;
-  /** On the checklist page itself there is no need for an "Open Checklist" button. */
-};
-
-/** An assistant's shift right now: what it is, and the one button that moves it forward. */
-export function MyShiftCard({ shifts, onChanged }: CardProps) {
-  const navigate = useNavigate();
-  const shift = currentShift(shifts);
-  const [ending, setEnding] = useState<Shift | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-
-  if (!shifts) return null;
-
-  const start = async () => {
-    if (!shift) return;
-    setBusy(true);
-    setError('');
-    try {
-      await startShift(shift);
-      setNotice(`You are on duty in ${shift.lab_name}. Inspect each PC in the Equipment Checklist.`);
-      onChanged();
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <section
-      className="mb-5 rounded-xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900"
-      data-testid="my-shift-card"
-    >
-      {!shift ? (
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          You have no upcoming shifts. When an administrator assigns you one, it appears here.
-        </p>
-      ) : (
-        <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-              {shift.state === 'on_duty' ? 'You are on duty' : 'Your next shift'}
-            </p>
-            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100" data-testid="my-shift-lab">
-              {shift.lab_name}
-            </h2>
-            <p className="font-mono text-xs text-slate-500">{shiftWhen(shift)}</p>
-            <div className="mt-1.5 flex flex-wrap items-center gap-2">
-              <Status value={shift.state} id="my-shift-state" />
-              {shift.state === 'scheduled' && <span className="text-xs text-slate-500">{startHint(shift)}</span>}
-              {shift.overdue && (
-                <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">
-                  Past the end time: please end your shift
-                </span>
-              )}
-            </div>
-          </div>
-          {shift.state === 'on_duty' && <ShiftProgress shift={shift} />}
-          <div className="flex flex-wrap gap-2">
-            {shift.state === 'scheduled' && (
-              <Button
-                variant="primary"
-                id="start-shift"
-                disabled={busy || !shift.can_start}
-                title={shift.can_start ? undefined : startHint(shift)}
-                onClick={start}
-              >
-                <LogIn size={15} />
-                {busy ? 'Starting…' : 'Start Shift'}
-              </Button>
-            )}
-            {shift.state === 'on_duty' && (
-              <Button variant="primary" id="open-checklist" onClick={() => navigate('/checklists')}>
-                <ClipboardCheck size={15} />
-                Open Checklist
-              </Button>
-            )}
-            {shift.state === 'on_duty' && (
-              <Button variant="secondary" id="end-shift" onClick={() => setEnding(shift)}>
-                <LogOut size={15} />
-                End Shift
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
-      {notice && (
-        <div className="success-box mt-3 mb-0" data-testid="my-shift-notice">
-          <CheckCheck size={16} />
-          <span>{notice}</span>
-          <button type="button" className="text-button" onClick={() => setNotice('')}>
-            Dismiss
-          </button>
-        </div>
-      )}
-      {error && (
-        <div className="mt-3">
-          <ErrorBox error={error} />
-        </div>
-      )}
-      <EndShiftModal
-        shift={ending}
-        onClose={() => setEnding(null)}
-        onEnded={s => {
-          setEnding(null);
-          setNotice(`Shift completed and handed over. ${s.handover_summary || ''}`.trim());
-          onChanged();
-        }}
-      />
-    </section>
   );
 }

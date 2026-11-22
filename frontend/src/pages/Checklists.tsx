@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Check, CheckCheck, LogOut, Monitor, Search, Send, Wrench } from 'lucide-react';
+import { ArrowRight, Check, CheckCheck, LogOut, Monitor, Search, Send, Wrench } from 'lucide-react';
 import { useAuth } from '../context';
 import { api, errorText, time } from '../lib/api';
 import { dayKeyOf, todayKey, addDays } from '../lib/audit';
@@ -9,11 +9,9 @@ import {
   announceWorkflowChange,
   CHECK_LABEL,
   CHECKS,
-  currentShift,
   NOTE_MIN,
   NEXT_STEP,
   OTHER_CHECK,
-  shiftWhen,
   TICKET_LABEL,
 } from '../lib/flow';
 import { BoardPc, Checklist, Shift, ShiftBoard, Ticket, TicketRef } from '../lib/types';
@@ -91,7 +89,7 @@ function AssistantChecklist() {
       {shifts.busy && !shifts.data ? (
         <Loading />
       ) : !onDuty ? (
-        <NotOnDuty shifts={shifts.data || []} />
+        <NotOnDuty />
       ) : (
         <>
           {!board ? (
@@ -207,28 +205,19 @@ function RestOkButton({ shiftId, pcs, onDone }: { shiftId: string; pcs: BoardPc[
   );
 }
 
-function NotOnDuty({ shifts }: { shifts: Shift[] }) {
-  const next = currentShift(shifts);
+function NotOnDuty() {
   return (
-    <>
-      <div
-        className="mb-4 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/60 p-4 text-sm text-amber-900 dark:border-amber-800/60 dark:bg-amber-950/20 dark:text-amber-200"
-        data-testid="checklist-locked"
-      >
-        <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-500" />
-        <div>
-          <strong className="block">You are not on duty.</strong>
-          {next
-            ? next.can_start
-              ? `Start your shift in ${next.lab_name} to inspect its PCs.`
-              : `Your next shift is ${next.lab_name}, ${shiftWhen(next)}. The checklist opens when you start it.`
-            : 'You have no upcoming shifts, so there is nothing to inspect. An administrator assigns shifts.'}
-        </div>
-      </div>
-      <Link to="/shifts" className="text-sm font-semibold text-blue-600 hover:underline dark:text-blue-400">
-        Open My Shifts
-      </Link>
-    </>
+    <Empty
+      id="checklist-locked"
+      text={
+        <>
+          Start a shift to inspect PCs.{' '}
+          <Link to="/shifts" className="text-blue-600 hover:underline dark:text-blue-400">
+            Open My Shifts
+          </Link>
+        </>
+      }
+    />
   );
 }
 
