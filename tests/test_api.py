@@ -229,6 +229,24 @@ def test_a_problem_outside_the_five_checks_is_reported_as_other(client, login):
     assert inspect(client, "pc-06").json()["result"] == "passed"  # "other" stays optional
 
 
+def test_admin_deletes_only_completed_shifts(client, login):
+    login(ASSISTANT)
+    start_shift(client)
+    assert inspect(client, "pc-01").json()["result"] == "passed"
+
+    login(ADMIN)
+    assert client.delete("/api/shifts/shift-seed-0").status_code == 409  # on duty: not finished yet
+
+    login(ASSISTANT)
+    client.post("/api/shifts/shift-seed-0/end", json={"handover_notes": "Lab closed early for an event."})
+    assert client.delete("/api/shifts/shift-seed-0").status_code == 403  # assistants cannot
+
+    login(ADMIN)
+    assert client.delete("/api/shifts/shift-seed-0").status_code == 200
+    assert "shift-seed-0" not in {s["id"] for s in client.get("/api/shifts").json()}
+    assert any(c["asset_id"] == "pc-01" for c in client.get("/api/checklists").json())  # inspections stay
+
+
 def test_only_the_assigned_assistant_works_a_shift(client, login):
     login(ADMIN)
     shift = add_shift(client, from_now(-60), from_now(120)).json()  # Nina's, under way

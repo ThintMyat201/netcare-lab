@@ -230,7 +230,7 @@ export default function Tickets() {
                           {isAdmin && t.status === 'closed' && (
                             <button
                               type="button"
-                              className="action-btn-uniform inline-flex text-rose-500 hover:text-rose-600"
+                              className="action-btn-uniform action-btn-danger inline-flex"
                               data-testid={`delete-ticket-${t.id}`}
                               title={`Delete ${t.number}`}
                               aria-label={`Delete ${t.number}`}

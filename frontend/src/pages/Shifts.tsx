@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { ArrowUpRight, CalendarPlus, CheckCheck, FileCheck2, LogIn, LogOut } from 'lucide-react';
+import { ArrowUpRight, CalendarPlus, CheckCheck, FileCheck2, LogIn, LogOut, Trash2 } from 'lucide-react';
 import { useAuth } from '../context';
 import { api, errorText, time } from '../lib/api';
 import { addDays, dayKeyOf, todayKey } from '../lib/audit';
@@ -76,6 +76,11 @@ export default function Shifts() {
 
   const start = (s: Shift) =>
     run(() => startShift(s), `You are on duty in ${s.lab_name}. Inspect each PC in the Equipment Checklist.`);
+  const remove = (s: Shift) => {
+    if (!window.confirm(`Delete ${s.assistant_name}'s completed shift in ${s.lab_name} (${shiftWhen(s)})?`)) return;
+    setSelected(null);
+    run(() => api.delete(`/shifts/${s.id}`), 'Shift deleted.');
+  };
   const cancel = (s: Shift) => {
     if (!window.confirm(`Cancel ${s.assistant_name}'s shift in ${s.lab_name} (${shiftWhen(s)})?`)) return;
     setSelected(null);
@@ -208,6 +213,19 @@ export default function Shifts() {
                           >
                             Cancel
                           </Button>
+                        )}
+                        {isAdmin && s.state === 'completed' && (
+                          <button
+                            type="button"
+                            className="action-btn-uniform action-btn-danger"
+                            aria-label="Delete shift"
+                            title="Delete shift"
+                            data-testid={`delete-shift-${s.id}`}
+                            disabled={busy}
+                            onClick={() => remove(s)}
+                          >
+                            <Trash2 size={15} />
+                          </button>
                         )}
                         <button
                           type="button"

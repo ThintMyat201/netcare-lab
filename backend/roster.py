@@ -280,6 +280,20 @@ async def end_shift(id: str, body: ShiftEndInput, user=Depends(current)):
     return present(row, await shift_progress(row))
 
 
+@router.delete('/shifts/{id}')
+async def delete_shift(id: str, user=Depends(current)):
+    """An administrator removes a completed shift from the schedule. Its inspections stay in the records."""
+    await authorize(user, 'shifts')
+    row = await db.shifts.find_one({'id': id}, {'_id': 0})
+    if not row:
+        raise HTTPException(404, 'Shift not found.')
+    if shift_state(row) != 'completed':
+        raise HTTPException(409, 'Only completed shifts can be deleted.')
+    await db.shifts.delete_one({'id': id, 'completed_at': {'$ne': None}})
+    await audit(user, 'Shift deleted', f'{row["assistant_name"]} · {row["lab_name"]}', id)
+    return {'message': 'Shift deleted.'}
+
+
 @router.post('/shifts/{id}/cancel')
 async def cancel_shift(id: str, user=Depends(current)):
     await authorize(user, 'shifts')

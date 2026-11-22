@@ -7691,6 +7691,22 @@ input[aria-invalid='true'] {
   border-color: #94a3b8 !important;
 }
 
+/* Delete buttons in table action columns. */
+.action-btn-uniform.action-btn-danger,
+.light-theme .action-btn-uniform.action-btn-danger {
+  color: #f43f5e !important;
+}
+
+.action-btn-uniform.action-btn-danger:hover {
+  background: rgba(244, 63, 94, 0.15) !important;
+  color: #fb7185 !important;
+}
+
+.light-theme .action-btn-uniform.action-btn-danger:hover {
+  background: #ffe4e6 !important;
+  color: #e11d48 !important;
+}
+
 /* ==========================================================================
    SLIDE-OVER DRAWER LIGHT THEME SUPPORT
    ========================================================================== */
@@ -7810,16 +7826,36 @@ input[aria-invalid='true'] {
   color: #0d9488;
 }
 
+/* Completed shift: worked and handed over. */
+.status.completed {
+  color: #34d399;
+  border-color: #34d39955;
+  background: #34d39918;
+}
+
+.light-theme .status.completed {
+  color: #047857;
+  border-color: #04785755;
+  background: #04785712;
+}
+
+.status.completed i {
+  display: none;
+}
+
+.status.completed::before {
+  content: '✓';
+  font-weight: 800;
+}
+
 /* Done: nothing left to do. */
 .status.closed,
-.status.completed,
 .status.cancelled {
   color: var(--faint);
   border-color: #8b96a840;
   background: #8b96a812;
 }
 
-.status.completed i,
 .status.closed i,
 .status.cancelled i {
   background: currentColor;
