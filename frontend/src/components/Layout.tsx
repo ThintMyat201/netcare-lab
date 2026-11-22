@@ -269,7 +269,7 @@ export const Layout = ({ children }: { children: ReactNode }) => {
             <X size={18} />
           </button>
           <div className="workspace-switch flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-lg overflow-hidden bg-white dark:bg-slate-800 flex items-center justify-center border border-slate-200 dark:border-slate-700/80 p-1 shrink-0">
+            <div className="workspace-logo w-10 h-10 rounded-lg overflow-hidden bg-white dark:bg-slate-800 flex items-center justify-center border border-slate-200 dark:border-slate-700/80 p-1 shrink-0">
               <img src={logoNewApu} alt="APU University Logo" className="w-full h-full object-contain" />
             </div>
             <div className="min-w-0 flex-1">

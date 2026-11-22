@@ -553,7 +553,7 @@ type Range = 'today' | '7d' | 'all';
 function InspectionRecords() {
   const { data, error, busy, load } = useData<Checklist[]>('/checklists');
   const [lab, setLab] = useState('all');
-  const [result, setResult] = useState<'all' | 'passed' | 'failed'>('all');
+  const [result, setResult] = useState<'all' | 'passed' | 'failed'>('failed');
   const [range, setRange] = useState<Range>('today');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Checklist | null>(null);
@@ -585,7 +585,7 @@ function InspectionRecords() {
       <ErrorBox error={error} retry={load} />
 
       <div className="listing-toolbar">
-        <div className="filter-tabs">
+        <div className="filter-tabs no-scrollbar">
           {(
             [
               ['today', 'Today'],
@@ -604,7 +604,7 @@ function InspectionRecords() {
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="listing-toolbar-controls flex flex-wrap items-center gap-2 w-full lg:w-auto">
           <Select id="inspection-lab" aria-label="Lab" value={lab} onChange={e => setLab(e.target.value)}>
             <option value="all">All labs</option>
             {labs.map(([id, name]) => (
@@ -666,11 +666,16 @@ function InspectionRecords() {
                   </td>
                   <td className="whitespace-nowrap px-4 py-3 text-xs">{c.lab_name}</td>
                   <td className="whitespace-nowrap px-4 py-3 text-xs">{c.created_by_name}</td>
-                  <td className="px-4 py-3 text-xs">
+                  <td className="max-w-[220px] px-4 py-3 text-xs">
                     {c.result === 'passed' ? (
-                      <span className="font-semibold text-emerald-600 dark:text-emerald-400">✓ All OK</span>
+                      <span className="block truncate font-semibold text-emerald-600 dark:text-emerald-400">
+                        ✓ All OK
+                      </span>
                     ) : (
-                      <span className="font-semibold text-rose-600 dark:text-rose-400">
+                      <span
+                        className="block max-w-[220px] truncate font-semibold text-rose-600 dark:text-rose-400"
+                        title={(c.failed_checks || []).map(k => CHECK_LABEL[k]).join(', ') || 'Fault'}
+                      >
                         {(c.failed_checks || []).map(k => CHECK_LABEL[k]).join(', ') || 'Fault'}
                       </span>
                     )}

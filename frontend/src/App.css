@@ -1789,11 +1789,24 @@ button.password-eye-btn:hover {
 
 .filter-tabs {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 2px;
   border-bottom: none !important;
   margin-bottom: 20px;
+}
+
+.filter-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .filter-tabs button {
@@ -1808,6 +1821,7 @@ button.password-eye-btn:hover {
   align-items: center !important;
   justify-content: center !important;
   gap: 8px !important;
+  flex-shrink: 0 !important;
   white-space: nowrap !important;
   position: relative;
   cursor: pointer;
@@ -1884,8 +1898,10 @@ button.password-eye-btn:hover {
 
 .search-field {
   position: relative;
-  min-width: 130px;
-  max-width: 260px;
+  width: 100%;
+  min-width: 220px;
+  max-width: 380px;
+  flex: 1 1 280px;
 }
 
 .search-field > svg {
@@ -1894,14 +1910,22 @@ button.password-eye-btn:hover {
   left: 12px;
   transform: translateY(-50%);
   color: var(--faint);
+  pointer-events: none;
 }
 
 .search-field > input {
-  padding: 9px 12px 9px 36px;
-  font-size: 12px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 9px 14px 9px 36px;
+  font-size: 12.5px;
   font-weight: 550;
   background: var(--panel);
   border: 2px solid var(--line);
+}
+
+.search-field:has(.search-clear) > input {
+  padding-right: 34px;
 }
 
 .ap-detail-meta {
@@ -2483,13 +2507,35 @@ button.password-eye-btn:hover {
 
 .listing-toolbar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 25px;
+  gap: 16px;
+  margin-bottom: 20px;
+  width: 100%;
 }
 
 .listing-toolbar .filter-tabs {
-  flex: 1;
+  flex: 1 1 0%;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.listing-toolbar .search-field {
+  flex: 1 1 300px;
+  min-width: min(100%, 280px);
+  max-width: 380px;
+}
+
+.listing-toolbar-controls {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.listing-toolbar-controls .search-field {
+  flex: 1 1 240px;
+  min-width: min(100%, 220px);
+  max-width: 340px;
 }
 
 /* Tickets Table Layout & Wrapping */
@@ -3744,11 +3790,26 @@ button.password-eye-btn:hover {
   }
 }
 
-@media (max-width: 760px) {
+/* Narrow desktop (1024–1200px): the sidebar is 204px wide, so the campus card is tightened to fit
+   "APU University" without cutting it off. */
+@media (min-width: 1024px) and (max-width: 1200px) {
+  .workspace-switch {
+    gap: 8px;
+    padding: 9px 8px;
+  }
+  .workspace-switch .workspace-logo {
+    width: 34px;
+    height: 34px;
+  }
+}
+
+/* Tablet and phone (up to 1023px): the sidebar becomes a slide-in drawer opened from the header's menu
+   button, so the page gets the full width. Desktop (1024px and wider) keeps the fixed sidebar. */
+@media (max-width: 1023px) {
   .sidebar {
     transform: translateX(-100%);
     transition: transform 0.25s;
-    width: 250px;
+    width: min(270px, 85vw);
     padding-top: 22px;
     padding-left: 15px;
     padding-right: 15px;
@@ -3761,6 +3822,7 @@ button.password-eye-btn:hover {
   }
   .sidebar.is-open {
     transform: translateX(0);
+    box-shadow: 0 0 40px rgba(0, 0, 0, 0.45);
   }
   .sidebar-nav {
     flex: 1 1 auto;
@@ -3782,19 +3844,6 @@ button.password-eye-btn:hover {
   .main-shell {
     margin-left: 0;
   }
-  .main-content {
-    padding: 24px 19px;
-  }
-  .breadcrumb {
-    gap: 8px;
-    font-size: 13px;
-  }
-  .breadcrumb > span {
-    display: none;
-  }
-  .breadcrumb > svg {
-    display: none;
-  }
   .mobile-menu,
   .mobile-close {
     display: inline-flex;
@@ -3810,6 +3859,26 @@ button.password-eye-btn:hover {
     background: #0009;
     z-index: 25;
     backdrop-filter: blur(2px);
+  }
+  .app-footer {
+    margin-left: 23px;
+    margin-right: 23px;
+  }
+}
+
+@media (max-width: 760px) {
+  .main-content {
+    padding: 24px 19px;
+  }
+  .breadcrumb {
+    gap: 8px;
+    font-size: 13px;
+  }
+  .breadcrumb > span {
+    display: none;
+  }
+  .breadcrumb > svg {
+    display: none;
   }
   .brand {
     font-size: 25px;
@@ -4689,17 +4758,17 @@ button.password-eye-btn:hover {
   flex-wrap: wrap;
   gap: 14px 18px;
   margin-bottom: 20px;
+  width: 100%;
 }
 
 .team-toolbar .search-field {
-  flex: 1 1 380px;
-  min-width: min(100%, 340px);
+  flex: 1 1 360px;
+  min-width: min(100%, 300px);
   max-width: 480px;
 }
 
 .team-toolbar .search-field > input {
   width: 100%;
-  text-overflow: ellipsis;
 }
 
 .team-toolbar .count-label {
@@ -4708,9 +4777,23 @@ button.password-eye-btn:hover {
 }
 
 .role-pills {
-  display: inline-flex;
-  flex-wrap: wrap;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
   gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 2px;
+}
+
+.role-pills::-webkit-scrollbar {
+  display: none;
 }
 
 .role-pills button {
@@ -4724,6 +4807,8 @@ button.password-eye-btn:hover {
   color: #cbd5e1;
   font-size: 13px;
   font-weight: 600;
+  flex-shrink: 0;
+  white-space: nowrap;
   cursor: pointer;
   white-space: nowrap;
   box-shadow: none !important;
@@ -5367,10 +5452,28 @@ input[aria-invalid='true'] {
   padding: 4px 6px;
 }
 
-/* Status Filter Pill Tabs (Never clipped, wraps cleanly) */
+/* Status Filter Pill Tabs (Smooth horizontal scrolling with hidden scrollbars) */
 .monitoring-filter-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 2px;
   margin-bottom: 22px;
   border-bottom: none !important;
+}
+
+.monitoring-filter-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .no-scrollbar {
@@ -5392,10 +5495,10 @@ input[aria-invalid='true'] {
   display: inline-flex !important;
   align-items: center !important;
   gap: 8px !important;
+  flex-shrink: 0 !important;
   white-space: nowrap !important;
   cursor: pointer !important;
   transition: all 0.15s ease !important;
-  min-inline-size: 0 !important;
   box-shadow: none !important;
 }
 
@@ -5620,11 +5723,16 @@ input[aria-invalid='true'] {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  min-width: 0;
 }
 
 .ap-search-field {
+  flex: 1 1 260px;
+  min-width: min(100%, 240px);
   width: 320px;
-  max-width: 100%;
+  max-width: 420px;
 }
 
 .ap-location-select {
@@ -5644,8 +5752,12 @@ input[aria-invalid='true'] {
     width: 100%;
     gap: 10px;
   }
-  .ap-search-field {
+  .ap-search-field,
+  .monitor-table .search-field {
+    flex: 1 1 auto !important;
     width: 100% !important;
+    max-width: none !important;
+    min-width: 0 !important;
   }
   .ap-location-select {
     width: 100% !important;
@@ -6551,6 +6663,10 @@ input[aria-invalid='true'] {
 }
 
 .search-clear {
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
   background: transparent;
   border: none;
   color: #94a3b8;
@@ -6802,13 +6918,20 @@ input[aria-invalid='true'] {
 
 .inventory-filter-tabs {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
+  -ms-overflow-style: none;
   padding-bottom: 2px;
+  margin-bottom: 0;
 }
 
 .inventory-filter-tabs::-webkit-scrollbar {
@@ -6826,6 +6949,15 @@ input[aria-invalid='true'] {
   gap: 12px;
   flex-wrap: wrap;
   width: 100%;
+}
+
+.inventory-search,
+.inventory-filters-row .search-field,
+.locations-controls-bar .search-field {
+  flex: 1 1 280px;
+  min-width: min(100%, 260px);
+  max-width: none;
+  width: auto;
 }
 
 .inventory-toolbar {
@@ -7218,9 +7350,23 @@ input[aria-invalid='true'] {
 
 .locations-filter-tabs {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  padding-bottom: 2px;
+  margin-bottom: 0;
+}
+
+.locations-filter-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .locations-filter-tabs button {
@@ -7835,4 +7981,73 @@ input[aria-invalid='true'] {
   color: var(--red);
   border-color: #f47e8955;
   background: #f47e8914;
+}
+
+/* ---- Incident Tickets & Listing Toolbars: status tabs + search ---------------------------------------------- */
+/* Desktop: the search sits beside the tabs and is wide enough for its whole placeholder. */
+.tickets-toolbar .search-field {
+  flex: 1 1 320px;
+  min-width: min(100%, 300px);
+  max-width: 400px;
+}
+
+/* Tablet and phone: tabs scroll horizontally first, then a full-width search below them. */
+@media (max-width: 1023px) {
+  .listing-toolbar,
+  .tickets-toolbar,
+  .locations-controls-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    margin-bottom: 18px;
+  }
+  .listing-toolbar .filter-tabs,
+  .tickets-toolbar .filter-tabs,
+  .locations-controls-bar .locations-filter-tabs,
+  .team-toolbar .role-pills {
+    width: 100%;
+    flex: none;
+    margin-bottom: 0;
+  }
+  .listing-toolbar .search-field,
+  .listing-toolbar-controls .search-field,
+  .tickets-toolbar .search-field,
+  .locations-controls-bar .search-field,
+  .inventory-filters-row .search-field,
+  .team-toolbar .search-field {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+  }
+  .listing-toolbar-controls {
+    width: 100%;
+    justify-content: stretch;
+  }
+  .location-filter-wrap,
+  .location-filter-wrap select {
+    width: 100%;
+  }
+}
+
+/* Phone: the two footer lines stack instead of squeezing side by side. */
+@media (max-width: 639px) {
+  .app-footer {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .app-footer > span:last-child {
+    max-width: none;
+    text-align: left;
+  }
+}
+
+/* Narrow desktop (1024–1279px): slightly tighter cells so the ticket table fits without scrolling sideways. */
+@media (max-width: 1279px) {
+  .ticket-list-table th,
+  .ticket-list-table td {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
 }

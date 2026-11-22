@@ -490,8 +490,7 @@ function Fact({
       <dt className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{label}</dt>
       <dd
         data-testid={testId}
-        title={value}
-        className={`mt-1 truncate font-semibold ${mono ? 'font-mono' : ''} ${className || 'text-slate-900 dark:text-slate-100'}`}
+        className={`mt-1 break-words font-semibold ${mono ? 'font-mono' : ''} ${className || 'text-slate-900 dark:text-slate-100'}`}
       >
         {value}
       </dd>

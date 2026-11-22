@@ -344,7 +344,7 @@ export function Assets() {
 
       {/* 2-Row Layout: Row 1 = Full-width Category Tabs (overflow-x-auto); Row 2 = Location Filter & Search */}
       <div className="inventory-controls-stack">
-        <div className="filter-tabs inventory-filter-tabs flex flex-wrap items-center gap-2 w-full">
+        <div className="filter-tabs inventory-filter-tabs no-scrollbar flex items-center gap-2 w-full">
           {[
             ['all', 'All Hardware'],
             ['AP', 'Access Points'],

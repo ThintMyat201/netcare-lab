@@ -651,7 +651,11 @@ export default function Monitoring() {
         )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 w-full" role="tablist" aria-label="Access Point Status Filter">
+      <div
+        className="monitoring-filter-tabs filter-tabs no-scrollbar flex items-center gap-2 w-full"
+        role="tablist"
+        aria-label="Access Point Status Filter"
+      >
         {[
           ['all', 'All Access Points', stats.total],
           ['online', 'Online', stats.online],
@@ -667,7 +671,7 @@ export default function Monitoring() {
               role="tab"
               aria-selected={isActive}
               data-testid={`ap-filter-${key}`}
-              className={`inline-flex items-center justify-between sm:justify-center gap-2 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
+              className={`inline-flex shrink-0 items-center justify-between sm:justify-center gap-2 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors cursor-pointer ${
                 isActive
                   ? 'bg-blue-600 text-white border border-blue-600 shadow-sm active'
                   : 'bg-slate-200/85 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 border border-slate-300/80 dark:border-transparent shadow-sm dark:shadow-none hover:bg-slate-300/75 dark:hover:bg-slate-700/80 hover:text-slate-900 dark:hover:text-slate-100'

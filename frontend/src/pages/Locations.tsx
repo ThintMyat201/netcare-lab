@@ -311,7 +311,7 @@ export default function Locations() {
 
       {/* Zone Filter Tabs & Quick Search Bar */}
       <div className="locations-controls-bar flex flex-wrap items-center justify-between gap-3">
-        <div className="filter-tabs locations-filter-tabs">
+        <div className="filter-tabs locations-filter-tabs no-scrollbar">
           {ZONE_PILLS.map(({ key, label }) => (
             <button
               key={key}
@@ -325,7 +325,7 @@ export default function Locations() {
           ))}
         </div>
 
-        <div className="search-field inventory-search" style={{ minWidth: '260px' }}>
+        <div className="search-field inventory-search">
           <Search size={15} />
           <input
             data-testid="location-search"
