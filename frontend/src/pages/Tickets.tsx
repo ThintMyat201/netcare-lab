@@ -1,33 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, CheckCheck, Plus, Search, Send } from 'lucide-react';
+import { ArrowUpRight, CheckCheck, Search } from 'lucide-react';
 import { useAuth } from '../context';
-import { api, errorText } from '../lib/api';
-import {
-  announceWorkflowChange,
-  CATEGORY_LABEL,
-  CHECK_LABEL,
-  dueInfo,
-  DUE_TONE_CLASS,
-  NEXT_STEP,
-  NOTE_MIN,
-  PRIORITY_LABEL,
-  SLA_HOURS,
-} from '../lib/flow';
+import { dueInfo, DUE_TONE_CLASS, NEXT_STEP, PRIORITY_LABEL } from '../lib/flow';
 import { TicketDetail } from '../components/TicketDetail';
-import {
-  Button,
-  Empty,
-  ErrorBox,
-  Field,
-  Loading,
-  Modal,
-  PageTitle,
-  Select,
-  Status,
-  useData,
-} from '../components/shared';
-import { Asset, Priority, Ticket, TicketStatus, User } from '../lib/types';
+import { Empty, ErrorBox, Loading, Modal, PageTitle, Status, useData } from '../components/shared';
+import { Ticket, TicketStatus } from '../lib/types';
 
 type Tab = { key: string; label: string; hint?: string; match: (t: Ticket) => boolean };
 
@@ -68,7 +46,6 @@ export default function Tickets() {
   });
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(params.get('ticket'));
-  const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
@@ -124,14 +101,7 @@ export default function Tickets() {
             ? 'Assign new fault reports to an engineer, then verify each fix before closing it.'
             : 'Tickets the administrator assigned to you. Start work, fix the fault, then mark it resolved.'
         }
-      >
-        {isAdmin && (
-          <Button variant="primary" id="new-ticket" onClick={() => setCreating(true)}>
-            <Plus size={16} />
-            New Ticket
-          </Button>
-        )}
-      </PageTitle>
+      />
 
       <ErrorBox error={list.error} retry={list.load} />
       {notice && (
@@ -307,188 +277,6 @@ export default function Tickets() {
           />
         )}
       </Modal>
-
-      {isAdmin && (
-        <NewTicketModal
-          open={creating}
-          onClose={() => setCreating(false)}
-          onCreated={(ticket, message) => {
-            setCreating(false);
-            setNotice(message);
-            setTab(ticket.status === 'new' ? 'new' : 'assigned');
-            setSelectedId(ticket.id);
-            list.load();
-          }}
-        />
-      )}
     </>
-  );
-}
-
-// ---- Administrator logs a fault directly (phone call, e-mail, monitoring alert) ---------------------------------
-
-type NewProps = { open: boolean; onClose: () => void; onCreated: (t: Ticket, message: string) => void };
-
-function NewTicketModal({ open, onClose, onCreated }: NewProps) {
-  const assets = useData<Asset[]>('/assets');
-  const users = useData<User[]>('/users');
-  const blank = {
-    asset_id: '',
-    category: 'power',
-    title: '',
-    description: '',
-    priority: 'medium' as Priority,
-    assignee_id: '',
-  };
-  const [form, setForm] = useState(blank);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const devices = (assets.data || []).filter(a => !a.archived).sort((a, b) => a.tag.localeCompare(b.tag));
-  const engineers = (users.data || []).filter(u => u.role === 'engineer' && u.active);
-
-  useEffect(() => {
-    if (open) {
-      setForm(blank);
-      setError('');
-    }
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (form.description.trim().length < NOTE_MIN) {
-      setError(`Describe the fault (at least ${NOTE_MIN} characters).`);
-      return;
-    }
-    setBusy(true);
-    setError('');
-    try {
-      const r = await api.post<Ticket>('/tickets', { ...form, assignee_id: form.assignee_id || null });
-      announceWorkflowChange();
-      const t = r.data;
-      onCreated(
-        t,
-        t.created === false
-          ? `${t.asset_tag} already had an open ticket, so your report was added to ${t.number}.`
-          : t.assigned_name
-            ? `${t.number} created and assigned to ${t.assigned_name}.`
-            : `${t.number} created. Assign an engineer when you are ready.`,
-      );
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal open={open} onClose={() => onClose()} title="New Ticket" id="new-ticket-dialog">
-      <form onSubmit={submit} className="flex flex-col gap-1">
-        <p className="mb-2 text-xs text-slate-500">
-          For faults reported by phone or e-mail, or spotted in Network Monitoring. Faults found during inspections
-          arrive here on their own.
-        </p>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="Device" id="new-ticket-asset">
-            <Select
-              id="new-ticket-asset"
-              required
-              value={form.asset_id}
-              onChange={e => {
-                const device = devices.find(d => d.id === e.target.value);
-                setForm({
-                  ...form,
-                  asset_id: e.target.value,
-                  category: device?.kind === 'AP' ? 'network' : form.category,
-                });
-              }}
-            >
-              <option value="">{assets.data ? 'Choose a PC or access point…' : 'Loading…'}</option>
-              {devices.map(a => (
-                <option key={a.id} value={a.id}>
-                  {a.tag} · {a.lab_name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Problem" id="new-ticket-category">
-            <Select
-              id="new-ticket-category"
-              value={form.category}
-              onChange={e => setForm({ ...form, category: e.target.value })}
-            >
-              {Object.entries(CATEGORY_LABEL).map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        <Field label="Title" id="new-ticket-title">
-          <input
-            id="new-ticket-title"
-            data-testid="new-ticket-title"
-            required
-            minLength={4}
-            maxLength={150}
-            value={form.title}
-            onChange={e => setForm({ ...form, title: e.target.value })}
-            placeholder={`e.g. ${CHECK_LABEL.network} lost in the lecture theatre`}
-          />
-        </Field>
-        <Field label="What is wrong?" id="new-ticket-description">
-          <textarea
-            id="new-ticket-description"
-            data-testid="new-ticket-description"
-            required
-            rows={3}
-            maxLength={3000}
-            value={form.description}
-            onChange={e => setForm({ ...form, description: e.target.value })}
-            placeholder="Symptoms, who reported it, anything already tried"
-            className="resize-none"
-          />
-        </Field>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Field label="Priority" id="new-ticket-priority">
-            <Select
-              id="new-ticket-priority"
-              value={form.priority}
-              onChange={e => setForm({ ...form, priority: e.target.value as Priority })}
-            >
-              {(['high', 'medium', 'low'] as Priority[]).map(p => (
-                <option key={p} value={p}>
-                  {PRIORITY_LABEL[p]}: fix within {SLA_HOURS[p]}h
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Assign to (optional)" id="new-ticket-assignee">
-            <Select
-              id="new-ticket-assignee"
-              value={form.assignee_id}
-              onChange={e => setForm({ ...form, assignee_id: e.target.value })}
-            >
-              <option value="">Decide later</option>
-              {engineers.map(u => (
-                <option key={u.id} value={u.id}>
-                  {u.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        <ErrorBox error={error || assets.error} />
-        <div className="mt-2 flex items-center justify-end gap-2.5 border-t border-slate-200 pt-3 dark:border-slate-800">
-          <Button type="button" variant="outline" onClick={onClose} disabled={busy}>
-            Cancel
-          </Button>
-          <Button type="submit" variant="primary" id="submit-new-ticket" disabled={busy}>
-            <Send size={14} />
-            {busy ? 'Saving…' : 'Create Ticket'}
-          </Button>
-        </div>
-      </form>
-    </Modal>
   );
 }
