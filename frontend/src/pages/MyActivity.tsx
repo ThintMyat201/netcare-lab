@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { useAuth } from '../context';
-import { Button, Empty, ErrorBox, Loading, PageTitle, useData } from '../components/shared';
+import { Empty, ErrorBox, Loading, PageTitle, useData } from '../components/shared';
 import { ActivityLogFilters } from '../components/ActivityLogFilters';
 import {
   AuditFilters,
@@ -70,12 +70,7 @@ export function MyActivity() {
 
   return (
     <>
-      <PageTitle title="My Activity">
-        <Button id="activity-refresh" onClick={load} disabled={busy}>
-          <RefreshCw size={15} className={busy ? 'spin' : ''} />
-          Refresh
-        </Button>
-      </PageTitle>
+      <PageTitle title="My Activity" />
 
       <ErrorBox error={error} retry={load} />
 

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, CalendarDays, ClipboardCheck, Monitor, RefreshCw, Send } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarDays, ClipboardCheck, Monitor, Send } from 'lucide-react';
 import { ErrorBox, Loading, Status, useData } from '../components/shared';
 import { ShiftProgress } from '../components/ShiftActions';
 import { dayKeyOf, todayKey } from '../lib/audit';
@@ -96,15 +96,6 @@ export default function AssistantDashboard() {
         <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100" data-testid="page-title">
           Dashboard
         </h1>
-        <button
-          type="button"
-          id="refresh-overview"
-          onClick={refresh}
-          className="btn secondary inline-flex items-center gap-1.5 px-3 py-2 text-sm"
-        >
-          <RefreshCw size={14} className={shifts.busy ? 'animate-spin' : ''} />
-          Refresh
-        </button>
       </header>
 
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">

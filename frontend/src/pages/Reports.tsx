@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, FileText, RefreshCw } from 'lucide-react';
+import { Download, FileText } from 'lucide-react';
 import { Button, Empty, ErrorBox, Loading, PageTitle, Select, useData } from '../components/shared';
 import { time } from '../lib/api';
 import { downloadCSV } from '../lib/csv';
@@ -41,9 +41,6 @@ export function Reports() {
               </option>
             ))}
           </Select>
-          <Button id="report-refresh" onClick={load} disabled={busy} aria-label="Refresh">
-            <RefreshCw size={15} className={busy ? 'spin' : ''} />
-          </Button>
           <Button id="export-report-csv" onClick={exportCSV} disabled={!data}>
             <Download size={15} /> CSV
           </Button>

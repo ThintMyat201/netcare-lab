@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Download, FileText, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Download, FileText } from 'lucide-react';
 import { PageTitle, Button, ErrorBox, Loading, Empty, useData } from '../components/shared';
 import { ActivityLogFilters } from '../components/ActivityLogFilters';
 import { time } from '../lib/api';
@@ -102,18 +102,14 @@ export function Audit() {
   return (
     <>
       <PageTitle title="Activity Log">
-        <Button id="refresh-audit" onClick={load} disabled={busy}>
-          <RefreshCw size={15} className={busy ? 'spin' : ''} />
-          Refresh
-        </Button>
-        <Button id="export-audit-csv" onClick={exportCSV} disabled={!rows.length}>
-          <Download size={15} />
-          Export CSV
-        </Button>
-        <Button id="export-audit-pdf" variant="primary" onClick={exportPDF} disabled={!rows.length}>
-          <FileText size={15} />
-          Export PDF
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button id="export-audit-csv" onClick={exportCSV} disabled={!rows.length}>
+            <Download size={15} /> CSV
+          </Button>
+          <Button id="export-audit-pdf" variant="primary" onClick={exportPDF} disabled={!rows.length}>
+            <FileText size={15} /> PDF
+          </Button>
+        </div>
       </PageTitle>
 
       <ErrorBox error={error} retry={load} />
