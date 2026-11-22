@@ -77,7 +77,8 @@ export default function Shifts() {
   const start = (s: Shift) =>
     run(() => startShift(s), `You are on duty in ${s.lab_name}. Inspect each PC in the Equipment Checklist.`);
   const remove = (s: Shift) => {
-    if (!window.confirm(`Delete ${s.assistant_name}'s completed shift in ${s.lab_name} (${shiftWhen(s)})?`)) return;
+    const kind = s.state === 'cancelled' ? 'cancelled' : 'completed';
+    if (!window.confirm(`Delete ${s.assistant_name}'s ${kind} shift in ${s.lab_name} (${shiftWhen(s)})?`)) return;
     setSelected(null);
     run(() => api.delete(`/shifts/${s.id}`), 'Shift deleted.');
   };
@@ -212,7 +213,7 @@ export default function Shifts() {
                             Cancel
                           </Button>
                         )}
-                        {isAdmin && s.state === 'completed' && (
+                        {isAdmin && (s.state === 'completed' || s.state === 'cancelled') && (
                           <button
                             type="button"
                             className="action-btn-uniform action-btn-danger"

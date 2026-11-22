@@ -229,7 +229,7 @@ def test_a_problem_outside_the_five_checks_is_reported_as_other(client, login):
     assert inspect(client, "pc-06").json()["result"] == "passed"  # "other" stays optional
 
 
-def test_admin_deletes_only_completed_shifts(client, login):
+def test_admin_deletes_only_finished_shifts(client, login):
     login(ASSISTANT)
     start_shift(client)
     assert inspect(client, "pc-01").json()["result"] == "passed"
@@ -317,6 +317,8 @@ def test_admin_cancels_only_shifts_that_have_not_started(client, login, mock_db)
     assert client.post(f"/api/shifts/{shift['id']}/cancel").status_code == 200
     assert client.post(f"/api/shifts/{shift['id']}/cancel").status_code == 200
     assert run(mock_db.audit.count_documents({"action": "Shift cancelled", "resource_id": shift["id"]})) == 1
+    assert client.delete(f"/api/shifts/{shift['id']}").status_code == 200  # cancelled shifts can be deleted
+    assert shift["id"] not in {s["id"] for s in client.get("/api/shifts").json()}
     login(ASSISTANT)
     start_shift(client)
     login(ADMIN)
