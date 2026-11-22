@@ -24,14 +24,11 @@ What the demo data contains (it always lines up with the current time):
 | --- | --- |
 | Jamie Santos (Assistant) | A shift in **Computing Lab A** covering right now, ready to start |
 | Mika Flores (Assistant) | A shift in Computing Lab B covering right now |
-| INC-1001 · PC-CL-A-03 | **New**: network fault waiting for the administrator to assign it |
-| INC-1002 · PC-CL-B-04 | **In Progress**: Daniel Reyes is fixing a flickering monitor |
-| INC-1003 · PC-IL-02 | **Resolved**: Sofia Cruz replaced a keyboard; waiting for verification |
 
 ## The walkthrough
 
 ### 1. Administrator: what needs me? (30 s)
-**Dashboard.** *"The cards tell me what is waiting for me: one new fault report to assign and one fix to verify. The strip below shows where every ticket is in the workflow; each step says whose turn it is."*
+**Dashboard.** *"The cards tell me what is waiting for me, and the strip below shows where every ticket is in the workflow; each step says whose turn it is."*
 
 ### 2. Administrator: plan a shift (1 min)
 **Shift Schedule → Assign Shift.** Choose *Nina Ramos*, *Computing Lab C*, press **Starting now (4h)**, then **Assign Shift**.
@@ -39,26 +36,26 @@ What the demo data contains (it always lines up with the current time):
 
 ### 3. Assistant: start the shift and inspect (2 min), in the private window as Assistant
 - The landing page shows *Your next shift: Computing Lab A · Ready to start* → **Start Shift** → **Open Checklist**.
-- *"I can only inspect while I'm on duty, and only my own lab's PCs."* The grid shows all 10 PCs. **PC-CL-A-03** already carries *INC-1001 · New*.
+- *"I can only inspect while I'm on duty, and only my own lab's PCs."* The grid shows all 10 PCs.
 - **PC-CL-A-01**: all five checks pass → **Save: All OK** → **Next: PC-CL-A-02**.
 - **PC-CL-A-02**: set *Monitor & display* to **Fail**, type *"No picture on the monitor after boot."* → **Send Fault Report**.
-  *"That becomes a fault report, INC-1004, in the administrator's New queue. Nobody is assigned automatically."*
+  *"That becomes a fault report, INC-1001, in the administrator's New queue. Nobody is assigned automatically."*
 - Scroll down to **My fault reports**: the assistant can follow it, but can't change it.
 
 ### 4. Administrator: assign it (1 min), in the normal window
-- The **bell** went up to *3 TO DO* (2 new reports, 1 fix to verify). **Incident Tickets → New** tab → **INC-1004**.
+- The **bell** went up to *1 TO DO* (1 new report). **Incident Tickets → New** tab → **INC-1001**.
 - The stepper shows step 1 of 5. Choose **Daniel Reyes**; the list shows each engineer's current workload. Set **High: fix within 4h** and **Assign**.
   *"The due time comes from the priority and is counted from when the fault was reported."*
 
 ### 5. Engineer: fix it (1 min), in the private window: sign out, then sign in as Engineer
-- The dashboard says *To start: 1*. **My Tickets → INC-1004 → Start Work**.
+- The dashboard says *To start: 1*. **My Tickets → INC-1001 → Start Work**.
   *"Engineers only ever see tickets assigned to them, and can't pick up unassigned ones."*
 - Type *"Replaced the HDMI cable and tested the display."* → **Mark Resolved**.
 
 ### 6. Administrator: verify and close (1 min)
-- **Incident Tickets → Resolved** tab → **INC-1004** → **Confirm Fix & Close**.
+- **Incident Tickets → Resolved** tab → **INC-1001** → **Confirm Fix & Close**.
 - Open **History**: *Fault reported → Assigned to Daniel Reyes → Priority set to High → Work started → Resolved → Closed: fix verified*.
-- Open **INC-1003** and point at **Reopen**: *"If the fix didn't hold, I send it back to the same engineer with the reason."*
+- Point at **Reopen** before closing: *"If the fix didn't hold, I send it back to the same engineer with the reason."*
 
 ### 7. Assistant: end the shift (30 s)
 Sign in as Assistant again → **End Shift**. The summary is written by the system (*"2/10 PCs inspected · 1 with a fault reported"*). Because 8 PCs weren't checked, a reason is required.

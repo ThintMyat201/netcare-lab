@@ -90,6 +90,7 @@ async def seed():
         async for u in db.users.find({'email': {'$regex': r'@atlas\.demo$'}}):
             new_email = u['email'].replace('@atlas.demo', '@apu.edu.my')
             await db.users.update_one({'_id': u['_id']}, {'$set': {'email': new_email}})
+        await db.tickets.delete_many({'id': {'$in': ['ticket-seed-0', 'ticket-seed-1', 'ticket-seed-2']}})
         await _normalize_demo_timestamps()
         await _migrate_workflow_v2()
         await ensure_campus_inventory()
@@ -185,99 +186,7 @@ async def seed():
             'created_at': stamp(),
         }
         await db.assets.update_one({'id': row['id']}, {'$setOnInsert': row}, upsert=True)
-    # One demo ticket at each interesting step, so every role has something to act on right away:
-    # INC-1001 waits for the administrator to assign it, INC-1002 is being fixed, INC-1003 waits for verification.
-    at = now()
-    demo_tickets = [
-        (
-            'pc-03',
-            'network',
-            'Network connection failed',
-            'No network after login: the port light is off and the PC gets no IP address.',
-            'high',
-            'new',
-            ('assistant', 'Jamie Santos'),
-            None,
-            2,
-        ),
-        (
-            'pc-14',
-            'display',
-            'Monitor & display failed',
-            'The monitor flickers every few seconds. Swapping the HDMI cable did not help.',
-            'medium',
-            'in_progress',
-            ('asst-2', 'Mika Flores'),
-            ('engineer', 'Daniel Reyes'),
-            20,
-        ),
-        (
-            'pc-22',
-            'peripherals',
-            'Keyboard & mouse failed',
-            'Several keys on the keyboard do not respond (E, R and T).',
-            'low',
-            'resolved',
-            ('assistant', 'Jamie Santos'),
-            ('eng-2', 'Sofia Cruz'),
-            26,
-        ),
-    ]
-    admin = ('admin', 'Alex Morgan')
-    for i, (asset_id, category, title, description, priority, status, reporter, engineer, hours) in enumerate(
-        demo_tickets
-    ):
-        a = await db.assets.find_one({'id': asset_id}, {'_id': 0})
-        opened = at - timedelta(hours=hours)
-
-        def ev(who, action, notes='', after=0):
-            stamp_at = (opened + timedelta(minutes=after)).isoformat()
-            return {'actor': who[1], 'actor_id': who[0], 'action': action, 'notes': notes, 'timestamp': stamp_at}
-
-        events = [ev(reporter, 'Fault reported', description)]
-        ticket = {
-            'id': f'ticket-seed-{i}',
-            'number': f'INC-{1001 + i}',
-            'asset_id': asset_id,
-            'asset_tag': a['tag'],
-            'asset_kind': 'PC',
-            'lab_id': a['lab_id'],
-            'lab_name': a['lab_name'],
-            'category': category,
-            'failed_checks': [category],
-            'title': title,
-            'description': description,
-            'status': status,
-            'priority': priority,
-            'due_at': due_at(opened.isoformat(), priority),
-            'assigned_to': None,
-            'assigned_name': None,
-            'resolution_notes': '',
-            'active_key': asset_id,
-            'reporter_ids': [reporter[0]],
-            'report_count': 1,
-            'created_by': reporter[0],
-            'created_by_name': reporter[1],
-            'created_at': opened.isoformat(),
-            'updated_at': opened.isoformat(),
-            'events': events,
-        }
-        if engineer:
-            events.append(ev(admin, f'Assigned to {engineer[1]}', 'Fictional demonstration record.', after=30))
-            events.append(ev(engineer, 'Work started', after=120))
-            ticket.update(
-                assigned_to=engineer[0],
-                assigned_name=engineer[1],
-                assigned_at=events[1]['timestamp'],
-                started_at=events[2]['timestamp'],
-                updated_at=events[2]['timestamp'],
-            )
-        if status == 'resolved':
-            fix = 'Replaced the keyboard with a spare and tested every key.'
-            events.append(ev(engineer, 'Resolved', fix, after=300))
-            ticket.update(resolution_notes=fix, resolved_at=events[3]['timestamp'], updated_at=events[3]['timestamp'])
-        await db.tickets.update_one({'id': ticket['id']}, {'$setOnInsert': ticket}, upsert=True)
-    await db.counters.update_one({'key': 'ticket'}, {'$setOnInsert': {'value': 1003}}, upsert=True)
+    await db.counters.update_one({'key': 'ticket'}, {'$setOnInsert': {'value': 1000}}, upsert=True)
     await keep_demo_shifts_current()
     from monitoring import generate_sample, sync_alerts
 
@@ -290,9 +199,6 @@ async def seed():
         [
             ('Campus initialized', '4 labs · 6 campus zones · 28 access points · 40 PCs', 'system', 'Atlas Demo'),
             ('Shift assigned', 'Jamie Santos → Computing Lab A', 'admin', 'Alex Morgan'),
-            ('PC inspected', 'PC-CL-A-03 · fault: Network connection · INC-1001', 'assistant', 'Jamie Santos'),
-            ('Ticket assigned', 'INC-1002 · PC-CL-B-04 → Daniel Reyes · medium priority', 'admin', 'Alex Morgan'),
-            ('Ticket resolved', 'INC-1003 · PC-IL-02', 'eng-2', 'Sofia Cruz'),
         ]
     ):
         await db.audit.insert_one(

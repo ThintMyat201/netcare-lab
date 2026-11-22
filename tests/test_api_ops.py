@@ -49,16 +49,29 @@ def test_profile_password_change(client, login):
 
 
 def test_ticket_detail_and_troubleshooting_notes(client, login):
+    login(ASSISTANT)
+    client.post("/api/shifts/shift-seed-0/start")
+    created = client.post(
+        "/api/checklists",
+        json={
+            "request_id": "req-ops-ticket-1",
+            "asset_id": "pc-03",
+            "checks": {k: "fail" if k == "network" else "pass" for k in ("power", "display", "peripherals", "network", "software")},
+            "notes": "No network after login: the port light is off.",
+        },
+    ).json()["ticket"]
+    tid = created["id"]
+
     login(ENGINEER)
-    # Seeded INC-1001 is New (unassigned): not in Daniel's queue until an administrator assigns it.
-    assert client.get("/api/tickets/ticket-seed-0").status_code == 404
-    assert client.post("/api/tickets/ticket-seed-0/comment", json={"comment": "Peeking"}).status_code == 404
+    # INC-1001 is New (unassigned): not in Daniel's queue until an administrator assigns it.
+    assert client.get(f"/api/tickets/{tid}").status_code == 404
+    assert client.post(f"/api/tickets/{tid}/comment", json={"comment": "Peeking"}).status_code == 404
     login(ADMIN)
-    assert client.post("/api/tickets/ticket-seed-0/assign", json={"assignee_id": "engineer"}).status_code == 200
+    assert client.post(f"/api/tickets/{tid}/assign", json={"assignee_id": "engineer"}).status_code == 200
     login(ENGINEER)
-    assert client.get("/api/tickets/ticket-seed-0").json()["number"] == "INC-1001"
+    assert client.get(f"/api/tickets/{tid}").json()["number"] == "INC-1001"
     assert client.get("/api/tickets/missing").status_code == 404
-    noted = client.post("/api/tickets/ticket-seed-0/comment", json={"comment": "Reseated the cable"}).json()
+    noted = client.post(f"/api/tickets/{tid}/comment", json={"comment": "Reseated the cable"}).json()
     assert noted["events"][-1]["action"] == "Note added"
 
 

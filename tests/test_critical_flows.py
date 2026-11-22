@@ -134,11 +134,16 @@ def test_every_refusal_is_recorded_in_the_audit_log(client, login):
 
 
 def test_assistants_only_see_their_own_records(client, login):
+    login(ASSISTANT)
+    start_shift(client, "shift-seed-0")
+    t_jamie = report(client, pc="pc-03", fail=("network",), notes="No network after login.")
     login(MIKA)
+    start_shift(client, "shift-seed-1")
+    t_mika = report(client, pc="pc-14", fail=("display",), notes="The monitor flickers every few seconds.")
     assert {s["assistant_id"] for s in client.get("/api/shifts").json()} == {"asst-2"}
-    # Mika reported INC-1002; INC-1001 belongs to Jamie and is invisible, even by id.
-    assert {t["number"] for t in client.get("/api/tickets").json()} == {"INC-1002"}
-    assert client.get("/api/tickets/ticket-seed-0").status_code == 404
+    # Mika reported her own ticket; Jamie's ticket is invisible to Mika, even by id.
+    assert {t["number"] for t in client.get("/api/tickets").json()} == {t_mika["number"]}
+    assert client.get(f"/api/tickets/{t_jamie['id']}").status_code == 404
 
 
 # ---- 3. Shift assignment and acknowledgement -------------------------------------------------------------------
@@ -291,7 +296,8 @@ def test_a_fault_must_be_described_and_steps_cannot_be_skipped(client, login):
     start_shift(client)
     undescribed = inspect(client, "pc-07", fail=("network",), notes="")
     assert undescribed.status_code == 422 and "Describe what is wrong" in undescribed.json()["detail"]
+    unassigned = report(client, pc="pc-03", fail=("network",), notes="No network after login.")
 
     login(ENGINEER)
-    # INC-1001 is still New: an engineer cannot start it before an administrator assigns it.
-    assert act(client, "ticket-seed-0", "start").status_code == 403
+    # The ticket is still New: an engineer cannot start it before an administrator assigns it.
+    assert act(client, unassigned["id"], "start").status_code == 403

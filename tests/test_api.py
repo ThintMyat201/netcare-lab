@@ -71,11 +71,16 @@ NETWORK_ENDPOINTS = ["/api/monitoring", "/api/monitoring/ap-01/history", "/api/a
 
 def test_assistants_cannot_read_network_data_through_the_api(client, login):
     # The UI hides Monitoring and Inventory from IT Assistants; the API must refuse them too.
+    login(ADMIN)
+    t = client.post(
+        "/api/tickets",
+        json={"asset_id": "pc-05", "category": "power", "title": "No power", "description": "Dead PC, no lights."},
+    ).json()
     login(ASSISTANT)
     for path in [*NETWORK_ENDPOINTS, "/api/locations"]:
         assert client.get(path).status_code == 403, path
     assert client.post("/api/monitoring/ap-01/diagnose").status_code == 403
-    assert client.post("/api/tickets/ticket-seed-1/comment", json={"comment": "Any news?"}).status_code == 403
+    assert client.post(f"/api/tickets/{t['id']}/comment", json={"comment": "Any news?"}).status_code == 403
     assert client.get("/api/shifts").status_code == 200  # their own work is still there
     login(ENGINEER)
     for path in NETWORK_ENDPOINTS:
@@ -184,7 +189,7 @@ def test_assistant_starts_inspects_and_ends_a_shift(client, login):
     assert len(pcs) == 10 and board["shift"]["inspected"] == 2 and board["shift"]["faults"] == 1
     assert pcs["pc-01"]["inspection"]["result"] == "passed"
     assert pcs["pc-02"]["inspection"]["ticket"]["number"] == failed["ticket"]["number"]
-    assert pcs["pc-03"]["open_ticket"]["number"] == "INC-1001"  # seeded fault, still waiting for an engineer
+    assert pcs["pc-03"]["open_ticket"] is None
     assert pcs["pc-04"]["inspection"] is None
 
     url = "/api/shifts/shift-seed-0/end"
@@ -197,6 +202,11 @@ def test_assistant_starts_inspects_and_ends_a_shift(client, login):
 
 
 def test_assistant_reports_only_faults_then_marks_the_rest_ok(client, login):
+    login(ADMIN)
+    client.post(
+        "/api/tickets",
+        json={"asset_id": "pc-03", "category": "network", "title": "No network", "description": "Port light is off."},
+    )
     login(ASSISTANT)
     rest_ok = {"shift_id": "shift-seed-0"}
     assert client.post("/api/checklists/rest-ok", json=rest_ok).status_code == 409  # not on duty yet
@@ -495,11 +505,19 @@ def test_full_ticket_lifecycle_from_report_to_verified_fix(client, login, mock_d
 
 
 def test_admin_closes_a_report_that_needs_no_repair(client, login):
+    login(ASSISTANT)
+    start_shift(client)
+    t0 = report(client, "pc-03", ["network"], "No network after login.")["id"]
+    t1 = report(client, "pc-04", ["display"], "The monitor flickers every few seconds.")["id"]
     login(ADMIN)
-    assert act(client, "ticket-seed-0", "close").status_code == 422  # a New report needs the reason
-    closed = act(client, "ticket-seed-0", "close", notes="Duplicate of a call already handled.").json()
+    act(client, t1, "assign", assignee_id="engineer")
+    login(ENGINEER)
+    act(client, t1, "start")
+    login(ADMIN)
+    assert act(client, t0, "close").status_code == 422  # a New report needs the reason
+    closed = act(client, t0, "close", notes="Duplicate of a call already handled.").json()
     assert closed["status"] == "closed" and closed["events"][-1]["action"] == "Closed without repair"
-    assert act(client, "ticket-seed-1", "close").status_code == 409  # Daniel is still fixing this one
+    assert act(client, t1, "close").status_code == 409  # Daniel is still fixing this one
 
 
 def test_admin_deletes_only_closed_tickets(client, login):
@@ -539,28 +557,44 @@ def test_inspections_after_a_fix_confirm_it_or_send_it_back(client, login):
 
 
 def test_reassigning_hands_the_ticket_to_the_new_engineer(client, login):
+    login(ASSISTANT)
+    start_shift(client)
+    tid = report(client, "pc-03", ["display"], "The monitor flickers every few seconds.")["id"]
     login(ADMIN)
-    moved = act(client, "ticket-seed-1", "assign", assignee_id="eng-2", note="Daniel is off sick").json()
+    act(client, tid, "assign", assignee_id="engineer")
+    login(ENGINEER)
+    act(client, tid, "start")
+    login(ADMIN)
+    moved = act(client, tid, "assign", assignee_id="eng-2", note="Daniel is off sick").json()
     assert moved["status"] == "assigned" and moved["assigned_name"] == "Sofia Cruz"  # Sofia starts it herself
     assert moved["events"][-1]["action"] == "Reassigned to Sofia Cruz"
-    same = act(client, "ticket-seed-1", "assign", assignee_id="eng-2").json()
+    same = act(client, tid, "assign", assignee_id="eng-2").json()
     assert len(same["events"]) == len(moved["events"])  # nothing changed, nothing recorded
     login(ENGINEER)
-    assert act(client, "ticket-seed-1", "resolve", notes="Replaced the monitor cable.").status_code == 403
-    assert "ticket-seed-1" not in {t["id"] for t in client.get("/api/tickets").json()}
+    assert act(client, tid, "resolve", notes="Replaced the monitor cable.").status_code == 403
+    assert tid not in {t["id"] for t in client.get("/api/tickets").json()}
     login(SOFIA)
-    assert act(client, "ticket-seed-1", "start").json()["status"] == "in_progress"
+    assert act(client, tid, "start").json()["status"] == "in_progress"
 
 
 def test_each_role_sees_only_its_own_queue(client, login):
+    login(ASSISTANT)
+    start_shift(client)
+    t0 = report(client, "pc-03", ["network"], "No network after login.")["id"]
+    t2 = report(client, "pc-04", ["peripherals"], "Several keys on the keyboard do not respond.")["id"]
+    login(MIKA)
+    start_shift(client, "shift-seed-1")
+    t1 = report(client, "pc-14", ["display"], "The monitor flickers every few seconds.")["id"]
     login(ADMIN)
-    assert {"ticket-seed-0", "ticket-seed-1", "ticket-seed-2"} <= {t["id"] for t in client.get("/api/tickets").json()}
+    act(client, t1, "assign", assignee_id="engineer")
+    act(client, t2, "assign", assignee_id="eng-2")
+    assert {t0, t1, t2} <= {t["id"] for t in client.get("/api/tickets").json()}
     login(ENGINEER)
-    assert {t["id"] for t in client.get("/api/tickets").json()} == {"ticket-seed-1"}
+    assert {t["id"] for t in client.get("/api/tickets").json()} == {t1}
     login(SOFIA)
-    assert {t["id"] for t in client.get("/api/tickets").json()} == {"ticket-seed-2"}
-    login(ASSISTANT)  # Jamie reported INC-1001 and INC-1003
-    assert {t["id"] for t in client.get("/api/tickets").json()} == {"ticket-seed-0", "ticket-seed-2"}
+    assert {t["id"] for t in client.get("/api/tickets").json()} == {t2}
+    login(ASSISTANT)
+    assert {t["id"] for t in client.get("/api/tickets").json()} == {t0, t2}
     login(NINA)
     assert client.get("/api/tickets").json() == []
 
@@ -578,21 +612,33 @@ def test_admin_logs_a_ticket_directly_and_can_assign_it_at_once(client, login):
 
 
 def test_ticket_notes_are_for_admins_and_the_assigned_engineer(client, login):
-    login(ENGINEER)
-    noted = act(client, "ticket-seed-1", "comment", comment="Ordered a replacement monitor.").json()
-    assert noted["events"][-1]["action"] == "Note added"
-    assert act(client, "ticket-seed-2", "comment", comment="Peeking").status_code == 404  # Sofia's ticket
     login(ASSISTANT)
-    assert act(client, "ticket-seed-0", "comment", comment="Still broken").status_code == 403
+    start_shift(client)
+    t0 = report(client, "pc-03", ["network"], "No network after login.")["id"]
+    t1 = report(client, "pc-04", ["display"], "The monitor flickers every few seconds.")["id"]
+    t2 = report(client, "pc-05", ["peripherals"], "Several keys on the keyboard do not respond.")["id"]
+    login(ADMIN)
+    act(client, t1, "assign", assignee_id="engineer")
+    act(client, t2, "assign", assignee_id="eng-2")
+    login(ENGINEER)
+    noted = act(client, t1, "comment", comment="Ordered a replacement monitor.").json()
+    assert noted["events"][-1]["action"] == "Note added"
+    assert act(client, t2, "comment", comment="Peeking").status_code == 404  # Sofia's ticket
+    login(ASSISTANT)
+    assert act(client, t0, "comment", comment="Still broken").status_code == 403
     login(ADMIN)
     extra = {"comment": "Still down", "assigned_name": "Someone Else"}
-    assert act(client, "ticket-seed-0", "comment", **extra).status_code == 422  # notes cannot reassign
+    assert act(client, t0, "comment", **extra).status_code == 422  # notes cannot reassign
 
 
 def test_removing_an_engineer_returns_their_tickets_to_the_new_queue(client, login):
+    login(ASSISTANT)
+    start_shift(client)
+    t1 = report(client, "pc-03", ["display"], "The monitor flickers every few seconds.")["id"]
     login(ADMIN)
+    act(client, t1, "assign", assignee_id="engineer")
     assert client.delete("/api/users/engineer").status_code == 200
-    ticket = client.get("/api/tickets/ticket-seed-1").json()
+    ticket = client.get(f"/api/tickets/{t1}").json()
     assert ticket["status"] == "new" and ticket["assigned_to"] is None
 
 
@@ -600,6 +646,19 @@ def test_removing_an_engineer_returns_their_tickets_to_the_new_queue(client, log
 
 
 def test_overview_counts_each_step_for_the_signed_in_role(client, login):
+    login(ASSISTANT)
+    start_shift(client)
+    t0 = report(client, "pc-03", ["network"], "No network after login.")["id"]
+    t1 = report(client, "pc-04", ["display"], "The monitor flickers every few seconds.")["id"]
+    t2 = report(client, "pc-05", ["peripherals"], "Several keys on the keyboard do not respond.")["id"]
+    login(ADMIN)
+    act(client, t1, "assign", assignee_id="engineer")
+    act(client, t2, "assign", assignee_id="eng-2")
+    login(ENGINEER)
+    act(client, t1, "start")
+    login(SOFIA)
+    act(client, t2, "start")
+    act(client, t2, "resolve", notes="Replaced the keyboard with a spare.")
     login(ADMIN)
     counts = client.get("/api/overview").json()["tickets"]
     assert (counts["new"], counts["in_progress"], counts["resolved"]) == (1, 1, 1)
@@ -607,14 +666,13 @@ def test_overview_counts_each_step_for_the_signed_in_role(client, login):
     assert client.get("/api/overview").json()["tickets"]["in_progress"] == 1
     login(ASSISTANT)
     overview = client.get("/api/overview").json()
-    assert [s["id"] for s in overview["shifts_today"]] == ["shift-seed-0"] and overview["on_duty"] == 0
+    assert [s["id"] for s in overview["shifts_today"]] == ["shift-seed-0"] and overview["on_duty"] == 1
 
 
 def test_reports_are_measured_not_invented(client, login):
     login(ADMIN)
     before = client.get("/api/reports").json()
-    # Seeded INC-1003 was fixed 300 minutes after it was reported; nothing else has been fixed yet.
-    assert before["timing"]["minutes_to_fix"] == 300.0 and before["timing"]["minutes_to_close"] is None
+    assert before["timing"]["minutes_to_fix"] is None and before["timing"]["minutes_to_close"] is None
 
     login(ASSISTANT)
     start_shift(client)
@@ -630,12 +688,12 @@ def test_reports_are_measured_not_invented(client, login):
     after = client.get("/api/reports").json()
     assert after["tickets"]["total"] == before["tickets"]["total"] + 1 and after["tickets"]["closed"] == 1
     assert after["inspections"] == {"total": 1, "passed": 0, "failed": 1}
-    assert 149 < after["timing"]["minutes_to_fix"] <= 150.1  # (300 + a few seconds) / 2
+    assert after["timing"]["minutes_to_fix"] is not None and after["timing"]["minutes_to_fix"] < 1
     assert after["timing"]["minutes_to_close"] < 1 and after["shifts"]["on_duty"] == 1
     lab_a = next(lab for lab in after["labs"] if lab["id"] == "lab-1")
     assert (lab_a["pcs"], lab_a["inspections"], lab_a["failed"]) == (10, 1, 1)
     daniel = next(e for e in after["engineers"] if e["id"] == "engineer")
-    assert daniel["resolved"] == 1 and daniel["to_do"] == 1  # plus seeded INC-1002 in progress
+    assert daniel["resolved"] == 1 and daniel["to_do"] == 0
 
 
 # Activity log
