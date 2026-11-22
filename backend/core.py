@@ -1,3 +1,4 @@
+import logging
 import os
 import uuid
 import asyncio
@@ -18,6 +19,12 @@ CAMPUS_TZ = ZoneInfo(CAMPUS_TIMEZONE)
 client = AsyncIOMotorClient(os.environ['MONGO_URL'], serverSelectionTimeoutMS=4000, tz_aware=True, tzinfo=CAMPUS_TZ)
 # Demo data never shares operational collections with a non-demo installation.
 DEMO = os.environ['DEMO_MODE'] == 'true'
+# Every session token is signed with this secret: a short one can be brute-forced and tokens forged.
+JWT_SECRET = os.environ.get('JWT_SECRET', '')
+if len(JWT_SECRET) < 32:
+    if not DEMO:
+        raise RuntimeError('JWT_SECRET must be set to a random value of at least 32 characters.')
+    logging.getLogger('atlas.security').warning('JWT_SECRET is shorter than 32 characters; set a stronger one.')
 db = client[os.environ['DB_NAME'] + ('_atlas_demo' if DEMO else '_atlas')]
 
 
@@ -162,14 +169,37 @@ def with_scope(u):
 
 
 PERMS = {
+    # view: own shifts, tickets and inspections (each endpoint narrows the rows to the caller's scope).
+    # network: campus equipment, AP telemetry and alerts. IT Assistants never need these, so they cannot read them.
     # Administrators plan shifts, dispatch tickets to engineers, verify fixes, and run the system.
-    'admin': {'view', 'inventory', 'users', 'shifts', 'report', 'dispatch', 'verify', 'simulate', 'audit', 'reports'},
+    'admin': {
+        'view',
+        'network',
+        'comment',
+        'inventory',
+        'users',
+        'shifts',
+        'report',
+        'dispatch',
+        'verify',
+        'simulate',
+        'audit',
+        'reports',
+    },
     # Network Engineers fix the tickets an administrator assigned to them, and use the network tools.
-    'engineer': {'view', 'fix', 'simulate', 'remediate'},
+    'engineer': {'view', 'network', 'comment', 'fix', 'simulate', 'remediate'},
     # IT Assistants work their own shifts, inspect PCs and report faults. Nothing else.
     'assistant': {'view', 'duty', 'inspect'},
     'scheduler': {'maintain'},
 }
+
+
+async def resolve_active_alerts(asset_id):
+    """Close every open alert for a device (it was archived, removed or repaired)."""
+    await db.alerts.update_many(
+        {'asset_id': asset_id, 'active': True},
+        {'$set': {'active': False, 'resolved_at': stamp()}, '$unset': {'active_key': ''}},
+    )
 
 
 async def authorize(user, action):
@@ -220,5 +250,4 @@ async def indexes():
     await db.sessions.create_index('expires_at', expireAfterSeconds=0)
     await db.login_attempts.create_index('identifier', unique=True)
     await db.login_attempts.create_index('expires_at', expireAfterSeconds=0)
-    await db.password_reset_tokens.create_index('expires_at', expireAfterSeconds=0)
     await db.cron_runs.create_index('run_id', unique=True)

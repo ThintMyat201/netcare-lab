@@ -14,7 +14,7 @@ router = APIRouter(prefix='/api')
 ROLE_LABELS = {'admin': 'Administrator', 'engineer': 'Network Engineer', 'assistant': 'IT Assistant'}
 
 
-def roleLabel(role):
+def role_label(role):
     return ROLE_LABELS.get(role, role)
 
 
@@ -79,7 +79,7 @@ async def add_user(body: UserInput, user=Depends(current)):
     await audit(
         user,
         'Team member added',
-        f'Added team member {body.name} as {roleLabel(body.role)} · {row["scope"]}',
+        f'Added team member {body.name} as {role_label(body.role)} · {row["scope"]}',
         row['id'],
     )
     return public(row)
@@ -98,6 +98,13 @@ async def update_user(id: str, body: UserPatch, user=Depends(current)):
         raise HTTPException(
             409, 'This account is protected: the workspace owner and your own account cannot be suspended or demoted.'
         )
+    # Sign-in details are changed by their owner (Profile checks the current password), so an administrator
+    # cannot take over the owner's account or skip that check on their own.
+    if body.password is not None and id == user['id']:
+        raise HTTPException(409, 'Change your own password from your profile; it asks for your current password.')
+    email_changes = body.email is not None and body.email.lower() != target.get('email')
+    if target.get('id') == 'owner' and user['id'] != 'owner' and (body.password is not None or email_changes):
+        raise HTTPException(409, "Only the workspace owner can change the owner account's email or password.")
     changes = body.model_dump(exclude_none=True)
     if 'email' in changes:
         changes['email'] = changes['email'].lower()
@@ -126,7 +133,7 @@ async def update_user(id: str, body: UserPatch, user=Depends(current)):
         if k == 'active':
             return 'status: Active' if v else 'status: Suspended'
         if k == 'role':
-            return f'role: {roleLabel(v)}'
+            return f'role: {role_label(v)}'
         return f'{k}: {v}'
 
     action = (
@@ -176,6 +183,6 @@ async def remove_user(id: str, user=Depends(current)):
         },
     )
     await audit(
-        user, 'Team member removed', f'Removed team member {target["name"]} ({roleLabel(target.get("role", ""))})', id
+        user, 'Team member removed', f'Removed team member {target["name"]} ({role_label(target.get("role", ""))})', id
     )
     return {'ok': True, 'id': id, 'name': target['name']}

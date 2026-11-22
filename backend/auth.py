@@ -1,11 +1,10 @@
-import os
 import bcrypt
 import jwt
 from datetime import timedelta
 from fastapi import APIRouter, Request, Response, Depends, HTTPException
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 from pymongo import ReturnDocument
-from core import db, now, uid, audit, DEMO, with_scope
+from core import db, now, uid, audit, DEMO, JWT_SECRET, with_scope
 
 router = APIRouter(prefix='/api/auth')
 
@@ -15,36 +14,42 @@ def hash_password(value):
 
 
 def check_password(value, hashed):
-    return len(value.encode()) <= 72 and bcrypt.checkpw(value.encode(), hashed.encode())
+    """False for a wrong password, an over-long one (bcrypt reads 72 bytes) or an account with no password."""
+    return bool(hashed) and len(value.encode()) <= 72 and bcrypt.checkpw(value.encode(), hashed.encode())
 
 
 def public(user):
     return {k: v for k, v in with_scope(user).items() if k not in ['_id', 'password_hash']}
 
 
-class Login(BaseModel):
+PASSWORD_MIN = 10  # the same rule as passwords an administrator sets in team.py
+DEMO_ROLES = {'owner', 'admin', 'engineer', 'assistant'}
+
+
+class AuthBody(BaseModel):
+    """Unknown fields are rejected. Unlike core.Input, strings are not trimmed: a space in a password counts."""
+
+    model_config = ConfigDict(extra='forbid')
+
+
+class Login(AuthBody):
     email: EmailStr
     password: str = Field(min_length=1, max_length=72)
 
 
-class DemoLogin(BaseModel):
-    role: str = 'admin'
+class DemoLogin(AuthBody):
+    role: str = Field(default='admin', max_length=20)
 
 
-class Email(BaseModel):
+class Email(AuthBody):
     email: EmailStr
 
 
-class Reset(BaseModel):
-    token: str
-    password: str = Field(min_length=10, max_length=72)
-
-
-class ProfilePatch(BaseModel):
+class ProfilePatch(AuthBody):
     name: str | None = Field(default=None, max_length=120)
     email: EmailStr | None = None
     current_password: str | None = Field(default=None, max_length=72)
-    new_password: str | None = Field(default=None, min_length=6, max_length=72)
+    new_password: str | None = Field(default=None, min_length=PASSWORD_MIN, max_length=72)
 
 
 async def limit(request, email):
@@ -64,7 +69,7 @@ def tokens(user, sid):
     return {
         kind: jwt.encode(
             {'sub': user['id'], 'sid': sid, 'type': kind, 'exp': now() + duration},
-            os.environ['JWT_SECRET'],
+            JWT_SECRET,
             algorithm='HS256',
         )
         for kind, duration in [('access', timedelta(minutes=15)), ('refresh', timedelta(days=7))]
@@ -100,7 +105,7 @@ async def session(user, response):
 async def current(request: Request):
     token = request.cookies.get('access_token') or request.headers.get('Authorization', '').removeprefix('Bearer ')
     try:
-        data = jwt.decode(token, os.environ['JWT_SECRET'], algorithms=['HS256'])
+        data = jwt.decode(token, JWT_SECRET, algorithms=['HS256'])
         if data.get('type') != 'access':
             raise ValueError()
         s = await db.sessions.find_one({'id': data['sid'], 'expires_at': {'$gt': now()}}, {'_id': 0})
@@ -117,15 +122,15 @@ async def current(request: Request):
 async def login(body: Login, request: Request, response: Response):
     await limit(request, body.email)
     user = await db.users.find_one({'email': body.email.lower()}, {'_id': 0})
-    if not user or not user['active'] or not check_password(body.password, user['password_hash']):
+    if not user or not user.get('active') or not check_password(body.password, user.get('password_hash', '')):
         raise HTTPException(401, 'Email or password is incorrect, or this account is inactive.')
     return await session(user, response)
 
 
 @router.post('/demo')
 async def demo(body: DemoLogin, request: Request, response: Response):
-    if not DEMO:
-        raise HTTPException(404)
+    if not DEMO or body.role not in DEMO_ROLES:
+        raise HTTPException(404, 'Demo account is unavailable.')
     await limit(request, 'demo:' + body.role)
     user = await db.users.find_one(
         {'$or': [{'email': f'{body.role}@apu.edu.my'}, {'email': f'{body.role}@atlas.demo'}], 'active': True},
@@ -167,18 +172,8 @@ async def update_profile(body: ProfilePatch, request: Request, user=Depends(curr
     if body.new_password:
         if not body.current_password:
             raise HTTPException(422, 'Current password is required to change password.')
-        user_hash = full_user.get('password_hash', '')
-        valid_curr = user_hash and check_password(body.current_password, user_hash)
-        if not valid_curr and DEMO:
-            valid_curr = body.current_password in [
-                os.environ.get('DEMO_PASSWORD'),
-                os.environ.get('ADMIN_PASSWORD'),
-                'demo',
-                'Demo1234!',
-                'AtlasDemo2026!',
-                'AtlasOwner2026!',
-            ]
-        if not valid_curr:
+        await limit(request, 'profile-password:' + user['id'])  # no unlimited guessing with a stolen session
+        if not check_password(body.current_password, full_user.get('password_hash', '')):
             raise HTTPException(400, 'Current password is incorrect.')
         update_data['password_hash'] = hash_password(body.new_password)
         password_changed = True
@@ -187,6 +182,8 @@ async def update_profile(body: ProfilePatch, request: Request, user=Depends(curr
         await db.users.update_one({'id': user['id']}, {'$set': update_data})
         if 'name' in update_data:
             await db.shifts.update_many({'assistant_id': user['id']}, {'$set': {'assistant_name': update_data['name']}})
+        if password_changed:  # sign out every other device; this one stays signed in
+            await db.sessions.delete_many({'user_id': user['id'], 'id': {'$ne': request.state.session_id}})
 
     updated = await db.users.find_one({'id': user['id']}, {'_id': 0, 'password_hash': 0})
     action = 'Updated account password' if password_changed else 'Updated profile details'
@@ -211,7 +208,7 @@ async def refresh(request: Request, response: Response):
             or request.headers.get('X-Refresh-Token')
             or request.headers.get('Authorization', '').removeprefix('Bearer ')
         )
-        data = jwt.decode(raw_refresh or '', os.environ['JWT_SECRET'], algorithms=['HS256'])
+        data = jwt.decode(raw_refresh or '', JWT_SECRET, algorithms=['HS256'])
         if data['type'] != 'refresh':
             raise ValueError()
         s = await db.sessions.find_one({'id': data['sid'], 'expires_at': {'$gt': now()}}, {'_id': 0})

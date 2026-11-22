@@ -5,18 +5,22 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
 from pymongo.errors import DuplicateKeyError
-from core import db, uid, stamp, audit, authorize, Document, Input
+from core import db, uid, stamp, audit, authorize, resolve_active_alerts, Document, Input, OPEN_STATUSES
 from auth import current
 import campus
 
 router = APIRouter(prefix='/api')
+
+LocationCategory = Literal[
+    'Computing Lab', 'Specialty Lab', 'Classroom', 'Auditorium', 'Common Area', 'Outdoor / Transit', 'Outdoor'
+]
 
 
 class AssetInput(Input):
     tag: str = Field(min_length=3, max_length=40)
     name: str = Field(min_length=2, max_length=80)
     kind: Literal['AP', 'PC']
-    lab_id: str
+    lab_id: str = Field(max_length=100)
     model: str = Field(default='', max_length=80)
     mac: str = Field(default='', max_length=40)
     placement: str = Field(default='', max_length=120)
@@ -26,7 +30,7 @@ class AssetPatch(Input):
     tag: str | None = Field(default=None, min_length=3, max_length=40)
     name: str | None = Field(default=None, min_length=2, max_length=80)
     kind: Literal['AP', 'PC'] | None = None
-    lab_id: str | None = None
+    lab_id: str | None = Field(default=None, max_length=100)
     model: str | None = Field(default=None, max_length=80)
     mac: str | None = Field(default=None, max_length=40)
     placement: str | None = Field(default=None, max_length=120)
@@ -39,9 +43,7 @@ class LocationInput(Input):
     block: str = Field(min_length=2, max_length=60)
     level: str = Field(min_length=2, max_length=40)
     room: str = Field(min_length=1, max_length=40)
-    category: Literal[
-        'Computing Lab', 'Specialty Lab', 'Classroom', 'Auditorium', 'Common Area', 'Outdoor / Transit', 'Outdoor'
-    ] = 'Computing Lab'
+    category: LocationCategory = 'Computing Lab'
 
 
 class LocationPatch(Input):
@@ -50,12 +52,7 @@ class LocationPatch(Input):
     block: str | None = Field(default=None, min_length=2, max_length=60)
     level: str | None = Field(default=None, min_length=2, max_length=40)
     room: str | None = Field(default=None, min_length=1, max_length=40)
-    category: (
-        Literal[
-            'Computing Lab', 'Specialty Lab', 'Classroom', 'Auditorium', 'Common Area', 'Outdoor / Transit', 'Outdoor'
-        ]
-        | None
-    ) = None
+    category: LocationCategory | None = None
 
 
 CATEGORY_ZONE_MAP = {
@@ -88,13 +85,13 @@ async def get_lab(id):
 
 @router.get('/labs', response_model=list[Document])
 async def labs(user=Depends(current)):
-    await authorize(user, 'view')
+    await authorize(user, 'network')
     return await db.labs.find({}, {'_id': 0}).to_list(100)
 
 
 @router.get('/assets', response_model=list[Document])
 async def assets(user=Depends(current)):
-    await authorize(user, 'view')
+    await authorize(user, 'network')
     return await db.assets.find({}, {'_id': 0}).sort('tag', 1).to_list(500)
 
 
@@ -139,10 +136,7 @@ async def archive(id: str, user=Depends(current)):
     await authorize(user, 'inventory')
     row = await get_asset(id)
     await db.assets.update_one({'id': id}, {'$set': {'archived': True}})
-    await db.alerts.update_many(
-        {'asset_id': id, 'active': True},
-        {'$set': {'active': False, 'resolved_at': stamp()}, '$unset': {'active_key': ''}},
-    )
+    await resolve_active_alerts(id)
     await audit(user, 'Asset archived', row['tag'], id)
     return {**row, 'archived': True}
 
@@ -195,10 +189,7 @@ async def update_asset(id: str, body: AssetPatch, user=Depends(current)):
     if body.archived is not None:
         updates['archived'] = body.archived
         if body.archived:
-            await db.alerts.update_many(
-                {'asset_id': id, 'active': True},
-                {'$set': {'active': False, 'resolved_at': stamp()}, '$unset': {'active_key': ''}},
-            )
+            await resolve_active_alerts(id)
     if updates:
         try:
             await db.assets.update_one({'id': id}, {'$set': updates})
@@ -219,6 +210,15 @@ async def delete_asset(id: str, user=Depends(current)):
     asset = await db.assets.find_one({'id': id}, {'_id': 0})
     if not asset:
         raise HTTPException(404, 'Asset not found.')
+    open_ticket = await db.tickets.find_one(
+        {'asset_id': id, 'status': {'$in': list(OPEN_STATUSES)}}, {'_id': 0, 'number': 1}
+    )
+    if open_ticket:
+        raise HTTPException(
+            409,
+            f'{asset.get("tag")} still has an open ticket ({open_ticket["number"]}). '
+            'Close it first, or archive the device to keep its history.',
+        )
     await db.assets.delete_one({'id': id})
     await db.alerts.delete_many({'asset_id': id})
     await audit(user, 'Asset deleted', f'{asset.get("tag")} ({asset.get("name")})', id)
@@ -227,7 +227,7 @@ async def delete_asset(id: str, user=Depends(current)):
 
 @router.get('/locations', response_model=list[Document])
 async def get_locations(user=Depends(current)):
-    await authorize(user, 'view')
+    await authorize(user, 'network')
     locations = await db.labs.find({}, {'_id': 0}).to_list(200)
     assets = await db.assets.find({'archived': False}, {'_id': 0, 'id': 1, 'lab_id': 1, 'kind': 1}).to_list(5000)
     counts = {}

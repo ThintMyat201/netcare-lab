@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 from core import db, client
 from seed import seed
 from auth import router as auth_router
@@ -16,6 +17,7 @@ from monitoring import router as monitoring_router, generate_sample, sync_alerts
 from reporting import router as reporting_router
 
 log = logging.getLogger('atlas.maintenance')
+errors_log = logging.getLogger('atlas.errors')
 TICK_SECONDS = 15
 # Gap-filling the 15-minute history scans every stored timestamp, so it runs once per 15 minutes, not every tick.
 HISTORY_EVERY_TICKS = 60
@@ -63,16 +65,17 @@ for env_origin in [os.environ.get('FRONTEND_URL'), os.environ.get('PREVIEW_PROXY
     if env_origin and env_origin.rstrip('/') not in origins:
         origins.append(env_origin.rstrip('/'))
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=origins,
-    allow_credentials=True,
-    allow_methods=['*'],
-    allow_headers=['*'],
-)
+
+async def json_errors(request: Request, call_next):
+    """An unexpected error becomes a logged, clean JSON 500 instead of a plain-text page (HTTPException and
+    validation errors are already JSON and never reach here)."""
+    try:
+        return await call_next(request)
+    except Exception:
+        errors_log.exception('Unhandled error on %s %s', request.method, request.url.path)
+        return JSONResponse({'detail': 'Something went wrong on the server. Please try again.'}, status_code=500)
 
 
-@app.middleware('http')
 async def guard_origin(request: Request, call_next):
     if request.method in ['POST', 'PATCH', 'PUT', 'DELETE'] and not request.url.path.startswith('/api/cron/'):
         origin = request.headers.get('origin')
@@ -85,6 +88,19 @@ async def guard_origin(request: Request, call_next):
         if request.cookies.get('access_token') and not origin and request.headers.get('sec-fetch-site') == 'cross-site':
             return JSONResponse({'detail': 'Origin is required.'}, status_code=403)
     return await call_next(request)
+
+
+# The last one added runs first. CORS is outermost so that every answer, including the guard's 403 and
+# the JSON 500, carries CORS headers and the browser can show its message.
+app.add_middleware(BaseHTTPMiddleware, dispatch=json_errors)
+app.add_middleware(BaseHTTPMiddleware, dispatch=guard_origin)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=origins,
+    allow_credentials=True,
+    allow_methods=['*'],
+    allow_headers=['*'],
+)
 
 
 for router in [

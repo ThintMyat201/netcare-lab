@@ -2,10 +2,23 @@ import math
 from datetime import datetime, timedelta
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import Field
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from core import db, now, stamp, uid, authorize, audit, due_at, Document, DEMO, OPEN_STATUSES
+from core import (
+    db,
+    now,
+    stamp,
+    uid,
+    authorize,
+    audit,
+    due_at,
+    resolve_active_alerts,
+    Document,
+    Input,
+    DEMO,
+    OPEN_STATUSES,
+)
 from auth import current
 
 router = APIRouter(prefix='/api')
@@ -555,7 +568,7 @@ async def sync_simulation_tickets(assets, scenario: str, user: dict):
 
 @router.get('/monitoring')
 async def monitoring(lab_id: str = '', user=Depends(current)):
-    await authorize(user, 'view')
+    await authorize(user, 'network')
     query = {'kind': 'AP', 'archived': False}
     if lab_id:
         query['lab_id'] = lab_id
@@ -621,7 +634,7 @@ async def monitoring(lab_id: str = '', user=Depends(current)):
 
 @router.get('/monitoring/{id}/history')
 async def ap_history(id: str, user=Depends(current)):
-    await authorize(user, 'view')
+    await authorize(user, 'network')
     asset = await db.assets.find_one({'id': id, 'kind': 'AP'}, {'_id': 0})
     if not asset:
         raise HTTPException(404, 'Access point not found.')
@@ -634,9 +647,9 @@ async def ap_history(id: str, user=Depends(current)):
     return {'asset': {**asset, **metrics(asset)}, 'history': rows[::-1]}
 
 
-class Scenario(BaseModel):
-    asset_id: str = 'all'
-    lab_id: str | None = None
+class Scenario(Input):
+    asset_id: str = Field(default='all', max_length=100)
+    lab_id: str | None = Field(default=None, max_length=100)
     scenario: Literal['normal', 'congestion', 'outage', 'feed', 'flapping', 'degradation']
 
 
@@ -708,11 +721,11 @@ async def sample(user=Depends(current)):
 
 @router.get('/alerts', response_model=list[Document])
 async def alerts(user=Depends(current)):
-    await authorize(user, 'view')
+    await authorize(user, 'network')
     return await db.alerts.find({}, {'_id': 0}).sort('created_at', -1).to_list(500)
 
 
-class RemediateInput(BaseModel):
+class RemediateInput(Input):
     action: Literal['reboot', 'reset_radio', 'verify_feed', 'reboot_poe', 'rebalance_channel', 'restart_agent'] = (
         'reboot'
     )
@@ -720,7 +733,7 @@ class RemediateInput(BaseModel):
 
 @router.post('/monitoring/{id}/diagnose')
 async def diagnose_ap(id: str, user=Depends(current)):
-    await authorize(user, 'view')
+    await authorize(user, 'network')
     asset = await db.assets.find_one({'id': id}, {'_id': 0})
     if not asset:
         raise HTTPException(404, 'Device not found.')
@@ -789,10 +802,7 @@ async def remediate_ap(id: str, body: RemediateInput, user=Depends(current)):
             '$unset': {'degradation_progress': '', 'flap_state': '', 'synthetic_override': ''},
         },
     )
-    await db.alerts.update_many(
-        {'asset_id': id, 'active': True},
-        {'$set': {'active': False, 'resolved_at': ts_now}, '$unset': {'active_key': ''}},
-    )
+    await resolve_active_alerts(id)
     updated = await db.assets.find_one({'id': id}, {'_id': 0})
     await _write_scenario_sequence([updated], 'normal', now())
     await generate_sample(overwrite=True)

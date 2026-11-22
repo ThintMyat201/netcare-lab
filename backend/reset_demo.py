@@ -14,7 +14,15 @@ async def run():
         raise SystemExit('REFUSED: reset is restricted to the isolated demo database.')
     await client.drop_database(db.name)
     await seed()
-    print('Atlas academic demo reset: 3 labs, 12 APs, 30 PCs, 9 accounts. All prior demo sessions are invalid.')
+    # Counted from what was just seeded, so the summary always matches the data.
+    locations = await db.labs.count_documents({})
+    aps = await db.assets.count_documents({'kind': 'AP'})
+    pcs = await db.assets.count_documents({'kind': 'PC'})
+    accounts = await db.users.count_documents({})
+    print(
+        f'Atlas academic demo reset ({db.name}): {locations} locations, {aps} access points, {pcs} PCs, '
+        f'{accounts} accounts. Everyone must sign in again.'
+    )
     client.close()
 
 

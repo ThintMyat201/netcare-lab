@@ -2,7 +2,7 @@ import hmac
 import os
 from collections import Counter
 from datetime import datetime, timedelta
-from fastapi import APIRouter, Depends, Request, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, Request, HTTPException, BackgroundTasks, Query
 from pymongo.errors import DuplicateKeyError
 from core import (
     db,
@@ -117,7 +117,7 @@ def _minutes_between(rows, start_field, end_field):
 
 
 @router.get('/reports')
-async def reports(days: int | None = None, user=Depends(current)):
+async def reports(days: int | None = Query(default=None, ge=1, le=3650), user=Depends(current)):
     """Operational report built only from stored records. `days` limits it to the last N days (default: all)."""
     await authorize(user, 'reports')
     since = (now() - timedelta(days=days)).isoformat() if days else None

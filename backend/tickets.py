@@ -57,24 +57,24 @@ Priority = Literal['low', 'medium', 'high']
 
 class ChecklistInput(Input):
     request_id: str = Field(min_length=8, max_length=100)
-    asset_id: str
+    asset_id: str = Field(max_length=100)
     checks: dict[str, Literal['pass', 'fail']]
     notes: str = Field(default='', max_length=2000)
 
 
 class RestOkInput(Input):
-    shift_id: str
+    shift_id: str = Field(max_length=100)
 
 
 class TicketInput(Input):
     """An administrator logs a fault directly (a phone call, an e-mail, a monitoring alert)."""
 
-    asset_id: str
+    asset_id: str = Field(max_length=100)
     category: Literal['power', 'display', 'peripherals', 'network', 'software', 'other']
     title: str = Field(min_length=4, max_length=150)
     description: str = Field(min_length=NOTE_MIN, max_length=3000)
     priority: Priority = 'medium'
-    assignee_id: str | None = None
+    assignee_id: str | None = Field(default=None, max_length=100)
 
 
 class AssignInput(Input):
@@ -543,9 +543,7 @@ async def reopen(id: str, body: NoteInput, user=Depends(current)):
 
 @router.post('/tickets/{id}/comment', response_model=Document)
 async def add_ticket_comment(id: str, body: CommentInput, user=Depends(current)):
-    await authorize(user, 'view')
-    if user['role'] not in ('admin', 'engineer'):
-        raise HTTPException(403, 'Only administrators and engineers add notes to tickets.')
+    await authorize(user, 'comment')
     row = await db.tickets.find_one({'id': id, **ticket_scope(user)}, {'_id': 0})
     if not row:
         raise HTTPException(404, 'Ticket not found.')

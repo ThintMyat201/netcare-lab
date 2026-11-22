@@ -30,8 +30,8 @@ HANDOVER_MIN = 10  # characters needed to explain PCs left uninspected
 
 
 class ShiftInput(Input):
-    assistant_id: str
-    lab_id: str
+    assistant_id: str = Field(max_length=100)
+    lab_id: str = Field(max_length=100)
     start: datetime
     end: datetime
 
