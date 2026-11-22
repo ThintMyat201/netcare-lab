@@ -187,7 +187,7 @@ cd netcare-lab
    WEBHOOK_CRON_SECRET=replace-with-a-webhook-maintenance-secret
    ADMIN_EMAIL=owner@apu.edu.my
    ADMIN_PASSWORD=OwnerSecure2026!
-   DEMO_PASSWORD=AtlasDemo2026!
+   DEMO_PASSWORD=AtlasDemo2026
    FRONTEND_URL=http://localhost:3000
    CAMPUS_TIMEZONE=Asia/Kuala_Lumpur
    ```
@@ -238,7 +238,7 @@ cd frontend && npm run typecheck && npm run format:check && npm run build
 
 ## 🔑 Test Credentials for Evaluation
 
-The database is pre-seeded with ready-to-use demonstration accounts across all 3 operational role tiers (using `DEMO_PASSWORD` = **`AtlasDemo2026!`** from the sample `.env` above):
+The database is pre-seeded with ready-to-use demonstration accounts across all 3 operational role tiers (using `DEMO_PASSWORD` = **`AtlasDemo2026`** from the sample `.env` above):
 
 | Role Tier | Email Address | Password | Staff Name | Key Modules & Routes to Evaluate |
 | :--- | :--- | :--- | :--- | :--- |
