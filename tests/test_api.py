@@ -464,6 +464,23 @@ def test_admin_closes_a_report_that_needs_no_repair(client, login):
     assert act(client, "ticket-seed-1", "close").status_code == 409  # Daniel is still fixing this one
 
 
+def test_admin_deletes_only_closed_tickets(client, login):
+    login(ASSISTANT)
+    start_shift(client)
+    ticket = report(client, pc="pc-06", fail=("display",), notes="No picture at all on this monitor.")
+
+    login(ENGINEER)
+    assert client.delete(f"/api/tickets/{ticket['id']}").status_code == 403
+
+    login(ADMIN)
+    assert client.delete(f"/api/tickets/{ticket['id']}").status_code == 409  # still open: someone's work
+    act(client, ticket["id"], "close", notes="Monitor replaced from spares on the spot.")
+    assert client.delete(f"/api/tickets/{ticket['id']}").status_code == 200
+    assert client.get(f"/api/tickets/{ticket['id']}").status_code == 404
+    inspection = next(c for c in client.get("/api/checklists").json() if c["asset_id"] == "pc-06")
+    assert inspection["result"] == "failed" and inspection["ticket"] is None  # the record stays, the link goes
+
+
 def test_inspections_after_a_fix_confirm_it_or_send_it_back(client, login):
     login(ASSISTANT)
     start_shift(client)

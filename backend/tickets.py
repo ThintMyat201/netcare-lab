@@ -510,6 +510,20 @@ async def close(id: str, body: NoteInput, user=Depends(current)):
     return result
 
 
+@router.delete('/tickets/{id}')
+async def delete_ticket(id: str, user=Depends(current)):
+    """An administrator removes a closed ticket. Open tickets are still someone's work, so they cannot be deleted."""
+    await authorize(user, 'verify')
+    row = await load_ticket(id)
+    if row['status'] != 'closed':
+        raise HTTPException(409, 'Only closed tickets can be deleted.')
+    await db.tickets.delete_one({'id': id, 'status': 'closed'})
+    # Inspections keep their "fault reported" result; only the link to the removed ticket goes.
+    await db.checklists.update_many({'ticket.id': id}, {'$set': {'ticket': None}})
+    await audit(user, 'Ticket deleted', f'{row["number"]} · {row.get("asset_tag", "")}', id)
+    return {'message': f'{row["number"]} deleted.'}
+
+
 @router.post('/tickets/{id}/reopen', response_model=Document)
 async def reopen(id: str, body: NoteInput, user=Depends(current)):
     """The fix did not hold: send the ticket back to the same engineer, with what is still wrong."""

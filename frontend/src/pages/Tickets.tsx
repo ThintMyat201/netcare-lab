@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, CheckCheck, Search } from 'lucide-react';
+import { ArrowUpRight, CheckCheck, Search, Trash2 } from 'lucide-react';
+import { api, errorText } from '../lib/api';
 import { useAuth } from '../context';
 import { dueInfo, DUE_TONE_CLASS, NEXT_STEP, PRIORITY_LABEL } from '../lib/flow';
 import { TicketDetail } from '../components/TicketDetail';
-import { Empty, ErrorBox, Loading, Modal, PageTitle, Status, useData } from '../components/shared';
+import { Button, Empty, ErrorBox, Loading, Modal, PageTitle, Status, useData } from '../components/shared';
 import { Ticket, TicketStatus } from '../lib/types';
 
 type Tab = { key: string; label: string; hint?: string; match: (t: Ticket) => boolean };
@@ -47,6 +48,25 @@ export default function Tickets() {
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(params.get('ticket'));
   const [notice, setNotice] = useState('');
+  const [deleting, setDeleting] = useState<Ticket | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    setDeleteError('');
+    try {
+      await api.delete(`/tickets/${deleting.id}`);
+      list.setData(rows => rows && rows.filter(t => t.id !== deleting.id));
+      setNotice(`${deleting.number} deleted.`);
+      setDeleting(null);
+    } catch (e) {
+      setDeleteError(errorText(e));
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
 
   useEffect(() => {
     const refresh = () => list.load();
@@ -206,8 +226,26 @@ export default function Tickets() {
                           : t.created_by_name || '—'}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <span className="action-btn-uniform inline-flex" aria-hidden>
-                          <ArrowUpRight size={15} />
+                        <span className="inline-flex items-center gap-1.5">
+                          {isAdmin && t.status === 'closed' && (
+                            <button
+                              type="button"
+                              className="action-btn-uniform inline-flex text-rose-500 hover:text-rose-600"
+                              data-testid={`delete-ticket-${t.id}`}
+                              title={`Delete ${t.number}`}
+                              aria-label={`Delete ${t.number}`}
+                              onClick={e => {
+                                e.stopPropagation();
+                                setDeleteError('');
+                                setDeleting(t);
+                              }}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                          <span className="action-btn-uniform inline-flex" aria-hidden>
+                            <ArrowUpRight size={15} />
+                          </span>
                         </span>
                       </td>
                     </tr>
@@ -268,6 +306,42 @@ export default function Tickets() {
             }}
             onClose={closeDetail}
           />
+        )}
+      </Modal>
+
+      <Modal
+        open={!!deleting}
+        onClose={() => !deleteBusy && setDeleting(null)}
+        id="delete-ticket-dialog"
+        title={deleting ? `Delete ${deleting.number}?` : 'Delete ticket'}
+      >
+        {deleting && (
+          <div className="flex flex-col gap-3">
+            <p className="text-sm text-slate-700 dark:text-slate-300">
+              {deleting.asset_tag} · {deleting.title}
+            </p>
+            <p className="text-xs text-slate-500">This cannot be undone.</p>
+            <ErrorBox error={deleteError} />
+            <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <Button
+                variant="outline"
+                id="delete-ticket-cancel"
+                disabled={deleteBusy}
+                onClick={() => setDeleting(null)}
+              >
+                Cancel
+              </Button>
+              <button
+                type="button"
+                data-testid="delete-ticket-confirm"
+                disabled={deleteBusy}
+                onClick={confirmDelete}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-4 py-2 text-sm font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                <Trash2 size={14} /> {deleteBusy ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
         )}
       </Modal>
     </>
