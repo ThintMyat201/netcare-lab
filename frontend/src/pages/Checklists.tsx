@@ -12,6 +12,7 @@ import {
   currentShift,
   NOTE_MIN,
   NEXT_STEP,
+  OTHER_CHECK,
   shiftWhen,
   TICKET_LABEL,
 } from '../lib/flow';
@@ -28,7 +29,6 @@ import {
   Status,
   useData,
 } from '../components/shared';
-import { MyShiftCard } from '../components/ShiftActions';
 
 export default function Checklists() {
   const { user } = useAuth();
@@ -82,32 +82,23 @@ function AssistantChecklist() {
 
   return (
     <>
-      <PageTitle
-        title="Equipment Checklist"
-        subtitle="While you are on duty, report the PCs in your lab that have a fault, then mark the rest OK. A failed check sends a fault report to the administrator."
-      />
+      <PageTitle title="Equipment Checklist" />
       <ErrorBox error={shifts.error || boardError} retry={refreshAll} />
 
       {shifts.busy && !shifts.data ? (
         <Loading />
       ) : !onDuty ? (
-        <NotOnDuty shifts={shifts.data || []} onChanged={refreshAll} />
+        <NotOnDuty shifts={shifts.data || []} />
       ) : (
         <>
-          <MyShiftCard shifts={shifts.data} onChanged={refreshAll} onChecklistPage />
           {!board ? (
             <Loading />
           ) : (
             <section aria-label="PCs to inspect">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                    PCs in {board.shift.lab_name}
-                  </h2>
-                  <span className="text-xs text-slate-500">
-                    Report only the PCs with a fault, then mark the rest OK in one go.
-                  </span>
-                </div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  PCs in {board.shift.lab_name}
+                </h2>
                 <RestOkButton shiftId={board.shift.id} pcs={pcs} onDone={refreshAll} />
               </div>
               <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-testid="pc-grid">
@@ -196,7 +187,7 @@ function RestOkButton({ shiftId, pcs, onDone }: { shiftId: string; pcs: BoardPc[
   );
 }
 
-function NotOnDuty({ shifts, onChanged }: { shifts: Shift[]; onChanged: () => void }) {
+function NotOnDuty({ shifts }: { shifts: Shift[] }) {
   const next = currentShift(shifts);
   return (
     <>
@@ -214,12 +205,9 @@ function NotOnDuty({ shifts, onChanged }: { shifts: Shift[]; onChanged: () => vo
             : 'You have no upcoming shifts, so there is nothing to inspect. An administrator assigns shifts.'}
         </div>
       </div>
-      {next && <MyShiftCard shifts={shifts} onChanged={onChanged} onChecklistPage />}
-      {!next && (
-        <Link to="/shifts" className="text-sm font-semibold text-blue-600 hover:underline dark:text-blue-400">
-          Open My Shifts
-        </Link>
-      )}
+      <Link to="/shifts" className="text-sm font-semibold text-blue-600 hover:underline dark:text-blue-400">
+        Open My Shifts
+      </Link>
     </>
   );
 }
@@ -298,13 +286,13 @@ function InspectModal({ pc, nextPc, onClose, onSaved, onNext }: InspectProps) {
     setSaved(null);
   }, [pc?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const failed = CHECKS.filter(c => checks[c.key] === 'fail');
+  const failed = [...CHECKS, OTHER_CHECK].filter(c => checks[c.key] === 'fail');
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!pc) return;
     if (failed.length && notes.trim().length < NOTE_MIN) {
-      setError(`Describe what you saw (at least ${NOTE_MIN} characters). It becomes the fault report.`);
+      setError(`Describe what is wrong (at least ${NOTE_MIN} characters).`);
       return;
     }
     setSending(true);
@@ -368,7 +356,7 @@ function InspectModal({ pc, nextPc, onClose, onSaved, onNext }: InspectProps) {
               <legend className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 5-point check
               </legend>
-              {CHECKS.map(c => {
+              {[...CHECKS, OTHER_CHECK].map(c => {
                 const value = checks[c.key];
                 return (
                   <div
@@ -400,7 +388,13 @@ function InspectModal({ pc, nextPc, onClose, onSaved, onNext }: InspectProps) {
                               : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
                           }`}
                         >
-                          {option === 'pass' ? 'Pass' : 'Fail'}
+                          {c.key === OTHER_CHECK.key
+                            ? option === 'pass'
+                              ? 'No'
+                              : 'Yes'
+                            : option === 'pass'
+                              ? 'Pass'
+                              : 'Fail'}
                         </button>
                       ))}
                     </div>
@@ -420,12 +414,6 @@ function InspectModal({ pc, nextPc, onClose, onSaved, onNext }: InspectProps) {
                 placeholder={failed.length ? 'e.g. No picture on the monitor, even after reseating the cable.' : ''}
               />
             </Field>
-            {failed.length > 0 && (
-              <p className="text-xs text-rose-700 dark:text-rose-400" data-testid="fault-preview">
-                {failed.map(c => c.label).join(', ')} failed → a fault report goes to the administrator, who assigns an
-                engineer to fix it.
-              </p>
-            )}
             <ErrorBox error={error} />
             {locked && !sending && (
               <p className="notice" data-testid="retry-notice">
@@ -475,7 +463,7 @@ function SavedView({
             {ticket.new ? `Fault report ${ticket.number} sent` : `Added to open ticket ${ticket.number}`}
           </h3>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            {saved.failed_checks.map(c => CHECK_LABEL[c]).join(', ')} failed on {saved.asset_tag}.{' '}
+            {saved.failed_checks.map(c => CHECK_LABEL[c]).join(', ')} on {saved.asset_tag}.{' '}
             {ticket.new
               ? 'The administrator will assign an engineer to fix it.'
               : `Status: ${TICKET_LABEL[ticket.status || 'new']}.`}
@@ -508,12 +496,7 @@ function MyReports({ tickets, error }: { tickets: Ticket[] | null; error: string
   if (!tickets?.length && !error) return null;
   return (
     <section className="mt-8" aria-label="My fault reports">
-      <div className="mb-3">
-        <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">My fault reports</h2>
-        <p className="text-xs text-slate-500">
-          Follow what happens to the faults you reported. The administrator assigns them; engineers fix them.
-        </p>
-      </div>
+      <h2 className="mb-3 text-base font-bold text-slate-900 dark:text-slate-100">My fault reports</h2>
       <ErrorBox error={error} />
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
         <table className="w-full min-w-[560px] text-left text-sm">
@@ -590,10 +573,7 @@ function InspectionRecords() {
 
   return (
     <>
-      <PageTitle
-        title="Equipment Checklist"
-        subtitle="Every PC inspection the IT Assistants record on their shifts. Failed checks become fault reports in Incident Tickets."
-      />
+      <PageTitle title="Equipment Checklist" />
       <ErrorBox error={error} retry={load} />
 
       <div className="mb-4 grid grid-cols-3 gap-3" data-testid="inspection-totals">
@@ -747,7 +727,7 @@ function InspectionRecords() {
               {selected.lab_name} · inspected by {selected.created_by_name} · {time(selected.created_at, true)} MYT
             </p>
             <ul className="divide-y divide-slate-100 overflow-hidden rounded-lg border border-slate-200 dark:divide-slate-800/60 dark:border-slate-800">
-              {CHECKS.map(c => (
+              {[...CHECKS, ...(selected.checks[OTHER_CHECK.key] === 'fail' ? [OTHER_CHECK] : [])].map(c => (
                 <li key={c.key} className="flex items-center justify-between px-3.5 py-2.5 text-sm">
                   <span className="text-slate-800 dark:text-slate-200">{c.label}</span>
                   <span

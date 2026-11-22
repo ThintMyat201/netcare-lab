@@ -12,7 +12,7 @@ export function Alerts() {
 
   return (
     <>
-      <PageTitle title="System Alerts" subtitle="Real-time network anomaly detection, warnings, and recovery history.">
+      <PageTitle title="System Alerts">
         <Button id="refresh-alerts" onClick={load}>
           <RefreshCw size={15} />
           Refresh Alerts

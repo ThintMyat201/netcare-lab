@@ -32,10 +32,7 @@ export function Reports() {
 
   return (
     <>
-      <PageTitle
-        title="Operational Reports"
-        subtitle="How the workflow is performing: faults reported, how fast they are fixed, and inspection coverage."
-      >
+      <PageTitle title="Operational Reports">
         <div className="flex flex-wrap items-center gap-2">
           <Select id="report-period" aria-label="Period" value={period} onChange={e => setPeriod(e.target.value)}>
             {PERIODS.map(([key, label]) => (

@@ -3,9 +3,8 @@ import { Link } from 'react-router-dom';
 import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, ClipboardCheck, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context';
 import { Button, Empty, ErrorBox, Loading, PageTitle, useData } from '../components/shared';
-import { MyShiftCard } from '../components/ShiftActions';
 import { addDays, auditPath, dayHeading, formatClock, splitReferences, todayKey } from '../lib/audit';
-import { AuditEntry, Shift } from '../lib/types';
+import { AuditEntry } from '../lib/types';
 
 /** The work an IT Assistant contributes: inspecting, reporting faults and running shifts.
  *  (Engineers fix the faults; sign-ins, refusals and profile edits are left out.) */
@@ -46,13 +45,9 @@ export function MyActivity() {
   const { data, error, busy, load } = useData<AuditEntry[]>(
     auditPath({ from: day, to: day }).replace('/audit', '/audit/mine'),
   );
-  const shifts = useData<Shift[]>('/shifts');
 
   useEffect(() => {
-    const refresh = () => {
-      load();
-      shifts.load();
-    };
+    const refresh = () => load();
     window.addEventListener('atlas-workflow-updated', refresh);
     return () => window.removeEventListener('atlas-workflow-updated', refresh);
   }, [day]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -111,8 +106,6 @@ export function MyActivity() {
           </Button>
         </div>
       </PageTitle>
-
-      <MyShiftCard shifts={shifts.data} onChanged={shifts.load} />
 
       <ErrorBox error={error} retry={load} />
 

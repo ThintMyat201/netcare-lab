@@ -204,6 +204,31 @@ def test_assistant_reports_only_faults_then_marks_the_rest_ok(client, login):
     assert client.post("/api/checklists/rest-ok", json=rest_ok).status_code == 403
 
 
+def test_a_problem_outside_the_five_checks_is_reported_as_other(client, login):
+    login(ASSISTANT)
+    start_shift(client)
+    body = {"request_id": f"req-{uuid.uuid4()}", "asset_id": "pc-04", "checks": {**ALL_PASS, "other": "fail"}}
+    assert client.post("/api/checklists", json={**body, "notes": "Broken"}).status_code == 422  # say what it is
+    saved = client.post("/api/checklists", json={**body, "notes": "The chair at this desk is broken."}).json()
+    assert saved["result"] == "failed" and saved["failed_checks"] == ["other"]
+    ticket = client.get(f"/api/tickets/{saved['ticket']['id']}").json()
+    assert ticket["category"] == "other" and ticket["title"] == "The chair at this desk is broken."
+
+    both = client.post(
+        "/api/checklists",
+        json={
+            "request_id": f"req-{uuid.uuid4()}",
+            "asset_id": "pc-05",
+            "checks": {**ALL_PASS, "display": "fail", "other": "fail"},
+            "notes": "Flickers, and the desk lamp is out.",
+        },
+    ).json()
+    title = client.get(f"/api/tickets/{both['ticket']['id']}").json()["title"]
+    assert title == "Monitor & display failed + other problem"
+
+    assert inspect(client, "pc-06").json()["result"] == "passed"  # "other" stays optional
+
+
 def test_only_the_assigned_assistant_works_a_shift(client, login):
     login(ADMIN)
     shift = add_shift(client, from_now(-60), from_now(120)).json()  # Nina's, under way
@@ -333,6 +358,7 @@ def test_an_inspection_needs_five_checks_a_pc_and_a_fault_description(client, lo
     partial = {"request_id": "req-0002-abcd", "asset_id": "pc-05", "checks": {"power": "pass"}}
     assert client.post("/api/checklists", json=partial).status_code == 422
     assert inspect(client, "ap-01").status_code == 422
+    # The engineer needs the details: every fault needs a description.
     assert inspect(client, "pc-05", ["power"], "").status_code == 422
     assert inspect(client, "pc-05", ["power"], "Dead.").status_code == 422
 

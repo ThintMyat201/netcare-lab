@@ -77,9 +77,14 @@ export const CHECKS: { key: string; label: string; hint: string }[] = [
   { key: 'network', label: 'Network connection', hint: 'Gets an IP address and opens a campus web page' },
   { key: 'software', label: 'Required software', hint: 'The lab applications open and run' },
 ];
-export const CHECK_LABEL: Record<string, string> = Object.fromEntries(CHECKS.map(c => [c.key, c.label]));
-export const CATEGORY_LABEL: Record<string, string> = { ...CHECK_LABEL, other: 'Other' };
-export const allPass = () => Object.fromEntries(CHECKS.map(c => [c.key, 'pass'])) as Record<string, 'pass' | 'fail'>;
+/** A fault that fits none of the five checks (backend CHECK_LABELS → other). */
+export const OTHER_CHECK = { key: 'other', label: 'Other problem', hint: 'Something not listed above' };
+export const CHECK_LABEL: Record<string, string> = Object.fromEntries(
+  [...CHECKS, OTHER_CHECK].map(c => [c.key, c.label]),
+);
+export const CATEGORY_LABEL: Record<string, string> = CHECK_LABEL;
+export const allPass = () =>
+  Object.fromEntries([...CHECKS, OTHER_CHECK].map(c => [c.key, 'pass'])) as Record<string, 'pass' | 'fail'>;
 
 /** Minimum characters for a fault description, a fix note, a reason (backend NOTE_MIN / HANDOVER_MIN). */
 export const NOTE_MIN = 10;

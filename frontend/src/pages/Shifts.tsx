@@ -87,14 +87,7 @@ export default function Shifts() {
 
   return (
     <>
-      <PageTitle
-        title={isAdmin ? 'Shift Schedule' : 'My Shifts'}
-        subtitle={
-          isAdmin
-            ? 'Assign IT Assistants to labs. On their shift they start duty, inspect every PC, then end the shift with a handover.'
-            : 'Start your shift when it begins, inspect every PC in your lab, then end the shift with a handover.'
-        }
-      >
+      <PageTitle title={isAdmin ? 'Shift Schedule' : 'My Shifts'}>
         {isAdmin && (
           <Button variant="primary" id="assign-shift" onClick={() => setAssigning(true)}>
             <CalendarPlus size={16} />

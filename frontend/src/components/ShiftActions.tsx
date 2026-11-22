@@ -78,9 +78,7 @@ export function EndShiftModal({ shift, onClose, onEnded }: EndProps) {
           </div>
           <Field
             id="handover-notes"
-            label={
-              remaining > 0 ? `${remaining} PC(s) not inspected: why?` : 'Note for the next shift (optional)'
-            }
+            label={remaining > 0 ? `${remaining} PC(s) not inspected: why?` : 'Note for the next shift (optional)'}
           >
             <textarea
               id="handover-notes"
@@ -116,11 +114,10 @@ type CardProps = {
   shifts: Shift[] | null;
   onChanged: () => void;
   /** On the checklist page itself there is no need for an "Open Checklist" button. */
-  onChecklistPage?: boolean;
 };
 
 /** An assistant's shift right now: what it is, and the one button that moves it forward. */
-export function MyShiftCard({ shifts, onChanged, onChecklistPage = false }: CardProps) {
+export function MyShiftCard({ shifts, onChanged }: CardProps) {
   const navigate = useNavigate();
   const shift = currentShift(shifts);
   const [ending, setEnding] = useState<Shift | null>(null);
@@ -188,7 +185,7 @@ export function MyShiftCard({ shifts, onChanged, onChecklistPage = false }: Card
                 {busy ? 'Starting…' : 'Start Shift'}
               </Button>
             )}
-            {shift.state === 'on_duty' && !onChecklistPage && (
+            {shift.state === 'on_duty' && (
               <Button variant="primary" id="open-checklist" onClick={() => navigate('/checklists')}>
                 <ClipboardCheck size={15} />
                 Open Checklist

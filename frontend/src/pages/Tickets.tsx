@@ -94,14 +94,7 @@ export default function Tickets() {
 
   return (
     <>
-      <PageTitle
-        title={isAdmin ? 'Incident Tickets' : 'My Tickets'}
-        subtitle={
-          isAdmin
-            ? 'Assign new fault reports to an engineer, then verify each fix before closing it.'
-            : 'Tickets the administrator assigned to you. Start work, fix the fault, then mark it resolved.'
-        }
-      />
+      <PageTitle title={isAdmin ? 'Incident Tickets' : 'My Tickets'} />
 
       <ErrorBox error={list.error} retry={list.load} />
       {notice && (

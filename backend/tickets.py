@@ -40,6 +40,8 @@ CHECKS = {
     'network': 'Network connection',
     'software': 'Required software',
 }
+# A fault that fits none of the five checks: optional, reported with the assistant's own description.
+CHECK_LABELS = {**CHECKS, 'other': 'Other problem'}
 NOTE_MIN = 10  # characters: fault descriptions, fix notes, reasons
 STATUS_LABEL = {
     'new': 'New',
@@ -172,7 +174,7 @@ async def report_fault(asset, user, *, category, title, description, failed_chec
             existing = await db.tickets.find_one({'active_key': asset['id']}, {'_id': 0})
             if not existing:
                 raise HTTPException(409, 'Another report for this device is being saved. Please retry.')
-    labels = ', '.join(CHECKS.get(c, c) for c in failed_checks) or title
+    labels = ', '.join(CHECK_LABELS.get(c, c) for c in failed_checks) or title
     events = [event(user, 'Reported again', f'{labels}: {description}')]
     change = {'updated_at': stamp()}
     reopen = existing['status'] == 'resolved'
@@ -209,13 +211,12 @@ async def confirm_fix(asset, user):
 @router.post('/checklists', response_model=Document)
 async def submit_checklist(body: ChecklistInput, user=Depends(current)):
     await authorize(user, 'inspect')
-    if set(body.checks) != set(CHECKS):
+    if set(body.checks) - {'other'} != set(CHECKS):
         raise HTTPException(422, 'Complete all five checks.')
-    failed = [c for c in CHECKS if body.checks[c] == 'fail']
+    failed = [c for c in CHECK_LABELS if body.checks.get(c) == 'fail']
+    # The engineer needs the details, so every fault comes with the assistant's description.
     if failed and len(body.notes) < NOTE_MIN:
-        raise HTTPException(
-            422, f'Describe the fault (at least {NOTE_MIN} characters). It becomes the ticket description.'
-        )
+        raise HTTPException(422, f'Describe what is wrong (at least {NOTE_MIN} characters).')
     # Each submission carries a request_id: a retry after a dropped connection replays, it never duplicates.
     fingerprint = hashlib.sha256(json.dumps(body.model_dump(), sort_keys=True).encode()).hexdigest()
     async with lease(f'checklist:{user["id"]}:{body.request_id}'):
@@ -234,13 +235,18 @@ async def submit_checklist(body: ChecklistInput, user=Depends(current)):
             )
         ticket_ref = None
         if failed:
-            labels = ', '.join(CHECKS[c] for c in failed)
+            listed = [CHECKS[c] for c in failed if c in CHECKS]
+            if listed:
+                title = f'{", ".join(listed)} failed' + (' + other problem' if 'other' in failed else '')
+            else:  # only "Other problem": the assistant's description is the best title
+                first = body.notes.splitlines()[0].strip()
+                title = first if len(first) <= 80 else first[:77].rstrip() + '...'
             ticket, created = await report_fault(
                 asset,
                 user,
                 category='network' if 'network' in failed else failed[0],
                 failed_checks=failed,
-                title=f'{labels} failed',
+                title=title,
                 description=body.notes,
             )
             ticket_ref = {'id': ticket['id'], 'number': ticket['number'], 'status': ticket['status'], 'new': created}
@@ -263,7 +269,7 @@ async def submit_checklist(body: ChecklistInput, user=Depends(current)):
         }
         await db.checklists.insert_one(row.copy())
         if failed:
-            outcome = f'fault: {", ".join(CHECKS[c] for c in failed)} · {ticket_ref["number"]}'
+            outcome = f'fault: {", ".join(CHECK_LABELS[c] for c in failed)} · {ticket_ref["number"]}'
         else:
             outcome = 'all checks passed'
         await audit(user, 'PC inspected', f'{asset["tag"]} · {outcome}', row['id'])

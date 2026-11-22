@@ -200,11 +200,6 @@ export default function Dashboard() {
           <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100" data-testid="page-title">
             Dashboard
           </h1>
-          <p className="text-sm text-slate-500" data-testid="page-subtitle">
-            {isAdmin
-              ? 'What needs you today: fault reports to assign and fixes to verify.'
-              : 'Your tickets and the campus network at a glance.'}
-          </p>
         </div>
         <div className="flex items-center gap-2">
           <button
