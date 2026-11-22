@@ -212,34 +212,23 @@ export function exportBaseName({ range, filters }: ExportContext) {
         : range.to
           ? `to_${range.to}`
           : 'all-time';
-  const extra = [
-    filters.categories.length === 1
-      ? slug(categoryLabel(filters.categories[0]))
-      : filters.categories.length
-        ? 'multi-category'
-        : '',
-    filters.actor ? slug(filters.actor) : '',
-    filters.search.trim() ? 'search' : '',
-  ].filter(Boolean);
+  const extra = [filters.actor ? slug(filters.actor) : '', filters.search.trim() ? 'search' : ''].filter(Boolean);
   return ['atlas-activity-log', period, ...extra].join('_');
 }
 
 export function filterSummary({ range, filters, totalInRange }: ExportContext, exported: number) {
   return [
     ['Date range (MYT)', rangeLabel(range)],
-    ['Categories', filters.categories.length ? filters.categories.map(categoryLabel).join(', ') : 'All categories'],
-    ['Performed by', filters.actor || 'Everyone'],
     ['Search', filters.search.trim() ? `"${filters.search.trim()}"` : '—'],
     ['Entries', `${exported} of ${totalInRange} in date range`],
   ];
 }
 
 export const csvRows = (rows: AuditEntry[]) => [
-  ['Date (MYT)', 'Time (MYT)', 'Category', 'Action', 'Performed By', 'Details', 'Timestamp (ISO 8601)'],
+  ['Date (MYT)', 'Time (MYT)', 'Action', 'Performed By', 'Details', 'Timestamp (ISO 8601)'],
   ...rows.map(a => [
     dayKeyOf(a.timestamp),
     formatClock(a.timestamp),
-    categoryLabel(categorize(a.action)),
     a.action,
     a.actor || 'System',
     a.detail,
@@ -262,11 +251,10 @@ export function pdfHtml(rows: AuditEntry[], ctx: ExportContext, exportedAt: stri
   const body = rows
     .map(a => {
       const day = dayKeyOf(a.timestamp);
-      const head = day !== lastDay ? `<tr class="day"><td colspan="5">${esc(formatDay(day))}</td></tr>` : '';
+      const head = day !== lastDay ? `<tr class="day"><td colspan="4">${esc(formatDay(day))}</td></tr>` : '';
       lastDay = day;
       return `${head}<tr${isAlertAction(a.action) ? ' class="alert"' : ''}>
         <td class="mono">${esc(formatClock(a.timestamp))}</td>
-        <td>${esc(categoryLabel(categorize(a.action)))}</td>
         <td class="strong">${esc(a.action)}</td>
         <td>${esc(a.actor || 'System')}</td>
         <td class="muted">${esc(a.detail)}</td>
@@ -281,7 +269,7 @@ export function pdfHtml(rows: AuditEntry[], ctx: ExportContext, exportedAt: stri
   body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 20px; font-size: 11px; line-height: 1.45; }
   h1 { font-size: 18px; margin: 0 0 2px; }
   .sub { color: #475569; margin-bottom: 14px; display: flex; justify-content: space-between; }
-  dl { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 0 0 14px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; }
+  dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 0 0 14px; padding: 10px 12px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; }
   dt { font-size: 9px; text-transform: uppercase; letter-spacing: .05em; color: #64748b; font-weight: 700; }
   dd { margin: 2px 0 0; font-weight: 600; }
   table { width: 100%; border-collapse: collapse; }
@@ -299,7 +287,7 @@ export function pdfHtml(rows: AuditEntry[], ctx: ExportContext, exportedAt: stri
   <div class="sub"><span>APU Main Campus · All times Asia/Kuala_Lumpur (MYT)</span><span>Exported ${esc(exportedAt)} MYT</span></div>
   <dl>${summary}</dl>
   <table>
-    <thead><tr><th style="width:70px">Time</th><th style="width:130px">Category</th><th style="width:170px">Action</th><th style="width:130px">Performed by</th><th>Details</th></tr></thead>
+    <thead><tr><th style="width:70px">Time</th><th style="width:170px">Action</th><th style="width:130px">Performed by</th><th>Details</th></tr></thead>
     <tbody>${body}</tbody>
   </table>
   <div class="foot"><span>Atlas NetCare audit trail</span><span>${rows.length} entries</span></div>

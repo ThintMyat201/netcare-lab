@@ -26,9 +26,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ open, onClos
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
-  const [showCurrent, setShowCurrent] = useState(false);
-  const [showNew, setShowNew] = useState(false);
-  const [showConfirm, setShowConfirm] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
 
   const [saving, setSaving] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -42,9 +40,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ open, onClos
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setShowCurrent(false);
-      setShowNew(false);
-      setShowConfirm(false);
+      setChangingPassword(false);
       setError('');
     }
   }, [open, user]);
@@ -185,224 +181,130 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ open, onClos
 
   return (
     <Modal open={open} onClose={onClose} title="My Profile" id="user-profile-dialog">
-      <div className="flex flex-col text-slate-900 dark:text-slate-100">
-        {/* Compact Theme-Aware Identity Card */}
-        <div className="flex items-center justify-between p-3.5 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 mb-5">
-          <div className="flex items-center gap-3 min-w-0">
-            <span
-              className="w-10 h-10 rounded-full bg-blue-600 text-white font-bold flex items-center justify-center text-sm shadow-sm ring-2 ring-white dark:ring-slate-800 shrink-0"
-              data-testid="profile-initials-badge"
-            >
-              {initials}
-            </span>
-            <div className="flex flex-col min-w-0">
-              <span
-                className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate"
-                data-testid="profile-display-name"
-              >
-                {formName || user.name}
-              </span>
-              <div className="mt-0.5">
-                <span className="inline-block px-2 py-0.5 rounded text-[11px] font-semibold bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 border border-blue-200/60 dark:border-blue-800/60">
-                  {roleLabel(user.role)}
-                </span>
-              </div>
-            </div>
-          </div>
-          <div className="flex flex-col items-end text-right shrink-0">
-            <span className="text-xs font-mono font-medium text-slate-600 dark:text-slate-400">
-              {user.scope || 'Main Campus'}
-            </span>
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 mt-1">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              Active
-            </span>
+      <div className="flex flex-col gap-5 text-slate-900 dark:text-slate-100">
+        <div className="flex items-center gap-3.5">
+          <span
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-blue-600 text-base font-bold text-white"
+            data-testid="profile-initials-badge"
+          >
+            {initials}
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-base font-semibold" data-testid="profile-display-name">
+              {formName || user.name}
+            </p>
+            <p className="truncate text-sm text-slate-500 dark:text-slate-400">
+              {roleLabel(user.role)}
+              {user.scope ? ` · ${user.scope}` : ''}
+            </p>
           </div>
         </div>
 
-        {/* Error message alert */}
         {error && (
           <div
-            className="flex items-start gap-2 p-3 mb-4 rounded-lg bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-rose-700 dark:text-rose-300 text-xs"
+            className="flex items-start gap-2 rounded-lg bg-rose-50 p-3 text-xs text-rose-700 dark:bg-rose-950/30 dark:text-rose-300"
             role="alert"
             data-testid="profile-error-alert"
           >
-            <AlertCircle size={15} className="shrink-0 mt-0.5" />
+            <AlertCircle size={15} className="mt-0.5 shrink-0" />
             <span className="flex-1">{error}</span>
           </div>
         )}
 
-        {/* Editable Profile & Password Form */}
-        <form onSubmit={handleSaveProfile} className="flex flex-col" noValidate>
-          {/* Section A — Personal Information */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="profile-full-name" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Full Name <span className="text-rose-500">*</span>
-              </label>
-              <input
-                id="profile-full-name"
-                data-testid="profile-full-name-input"
-                type="text"
-                required
-                value={formName}
-                onChange={e => setFormName(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
-                placeholder="e.g. Alex Morgan"
-              />
-            </div>
+        <form onSubmit={handleSaveProfile} className="flex flex-col gap-4" noValidate>
+          <ProfileField id="profile-full-name" label="Full name">
+            <input
+              id="profile-full-name"
+              data-testid="profile-full-name-input"
+              type="text"
+              required
+              value={formName}
+              onChange={e => setFormName(e.target.value)}
+              className={INPUT}
+            />
+          </ProfileField>
+          <ProfileField id="profile-email" label="Email">
+            <input
+              id="profile-email"
+              data-testid="profile-email-input"
+              type="email"
+              required
+              value={formEmail}
+              onChange={e => setFormEmail(e.target.value)}
+              className={INPUT}
+            />
+          </ProfileField>
 
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="profile-email" className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Email Address <span className="text-rose-500">*</span>
-              </label>
-              <input
-                id="profile-email"
-                data-testid="profile-email-input"
-                type="email"
-                required
-                value={formEmail}
-                onChange={e => setFormEmail(e.target.value)}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
-                placeholder="e.g. alex@apu.edu.my"
-              />
-            </div>
-          </div>
-
-          {/* Section B — Change Password */}
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                Change Password
-              </span>
-              <span className="text-[11px] text-slate-400">Leave blank to keep current password</span>
-            </div>
-
-            {/* Row 1: Current Password */}
-            <div className="flex flex-col gap-1.5 mb-3">
-              <label
-                htmlFor="profile-current-password"
-                className="text-xs font-semibold text-slate-700 dark:text-slate-300"
-              >
-                Current Password
-              </label>
-              <div className="relative">
-                <input
-                  id="profile-current-password"
-                  data-testid="profile-current-password-input"
-                  type={showCurrent ? 'text' : 'password'}
-                  value={currentPassword}
-                  onChange={e => setCurrentPassword(e.target.value)}
-                  className="w-full px-3 py-2 pr-9 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
-                  placeholder="Enter current password"
-                  autoComplete="current-password"
-                />
+          {changingPassword ? (
+            <div className="flex flex-col gap-4 border-t border-slate-200 pt-4 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold">Change password</span>
                 <button
                   type="button"
-                  tabIndex={-1}
-                  aria-label={showCurrent ? 'Hide current password' : 'Show current password'}
-                  onClick={() => setShowCurrent(!showCurrent)}
-                  className="password-eye-btn absolute right-2.5 top-1/2 -translate-y-1/2 border-0 bg-transparent p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus:outline-none"
+                  className="text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                  onClick={() => {
+                    setChangingPassword(false);
+                    setCurrentPassword('');
+                    setNewPassword('');
+                    setConfirmPassword('');
+                  }}
                 >
-                  {showCurrent ? <EyeOff size={15} /> : <Eye size={15} />}
+                  Don&apos;t change
                 </button>
               </div>
+              <PasswordField
+                id="profile-current-password"
+                label="Current password"
+                value={currentPassword}
+                onChange={setCurrentPassword}
+                autoComplete="current-password"
+              />
+              <PasswordField
+                id="profile-new-password"
+                label="New password"
+                value={newPassword}
+                onChange={setNewPassword}
+                autoComplete="new-password"
+                placeholder="At least 6 characters"
+              />
+              <PasswordField
+                id="profile-confirm-password"
+                label="Confirm new password"
+                value={confirmPassword}
+                onChange={setConfirmPassword}
+                autoComplete="new-password"
+              />
             </div>
+          ) : (
+            <button
+              type="button"
+              data-testid="profile-change-password"
+              className="self-start text-sm font-medium text-blue-600 hover:underline dark:text-blue-400"
+              onClick={() => setChangingPassword(true)}
+            >
+              Change password
+            </button>
+          )}
 
-            {/* Row 2: New Password & Confirm New Password */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="profile-new-password"
-                  className="text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  New Password
-                </label>
-                <div className="relative">
-                  <input
-                    id="profile-new-password"
-                    data-testid="profile-new-password-input"
-                    type={showNew ? 'text' : 'password'}
-                    value={newPassword}
-                    onChange={e => setNewPassword(e.target.value)}
-                    className="w-full px-3 py-2 pr-9 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
-                    placeholder="Min 6 characters"
-                    autoComplete="new-password"
-                  />
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={showNew ? 'Hide new password' : 'Show new password'}
-                    onClick={() => setShowNew(!showNew)}
-                    className="password-eye-btn absolute right-2.5 top-1/2 -translate-y-1/2 border-0 bg-transparent p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus:outline-none"
-                  >
-                    {showNew ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="profile-confirm-password"
-                  className="text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Confirm New Password
-                </label>
-                <div className="relative">
-                  <input
-                    id="profile-confirm-password"
-                    data-testid="profile-confirm-password-input"
-                    type={showConfirm ? 'text' : 'password'}
-                    value={confirmPassword}
-                    onChange={e => setConfirmPassword(e.target.value)}
-                    className="w-full px-3 py-2 pr-9 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-colors"
-                    placeholder="Re-enter new password"
-                    autoComplete="new-password"
-                  />
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-label={showConfirm ? 'Hide confirm password' : 'Show confirm password'}
-                    onClick={() => setShowConfirm(!showConfirm)}
-                    className="password-eye-btn absolute right-2.5 top-1/2 -translate-y-1/2 border-0 bg-transparent p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus:outline-none"
-                  >
-                    {showConfirm ? <EyeOff size={15} /> : <Eye size={15} />}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Integrated Footer: Left = Sign Out, Right = Cancel & Save Changes */}
-          <div className="flex items-center justify-between pt-4 mt-5 border-t border-slate-200 dark:border-slate-800">
+          <div className="flex items-center justify-between border-t border-slate-200 pt-4 dark:border-slate-800">
             <button
               type="button"
               id="logout-button"
               data-testid="logout-button"
               onClick={handleSignOut}
               disabled={saving || signingOut}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium border border-rose-200 dark:border-transparent bg-rose-100/85 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 shadow-sm dark:shadow-none hover:bg-rose-200/80 dark:hover:bg-rose-500/25 transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-rose-600 hover:text-rose-700 disabled:opacity-50 dark:text-rose-400 dark:hover:text-rose-300"
             >
-              {signingOut ? (
-                <>
-                  <LoaderCircle size={15} className="animate-spin" />
-                  <span>Signing out...</span>
-                </>
-              ) : (
-                <>
-                  <LogOut size={16} />
-                  <span>Sign Out</span>
-                </>
-              )}
+              {signingOut ? <LoaderCircle size={15} className="animate-spin" /> : <LogOut size={15} />}
+              {signingOut ? 'Signing out…' : 'Sign out'}
             </button>
-
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 data-testid="profile-cancel-button"
                 onClick={onClose}
                 disabled={saving || signingOut}
-                className="px-4 py-2 text-sm font-medium rounded-lg bg-slate-200/85 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-300/80 dark:border-transparent shadow-sm dark:shadow-none hover:bg-slate-300/75 dark:hover:bg-slate-700/60 transition-colors disabled:opacity-50"
+                className="rounded-lg px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50 dark:text-slate-300 dark:hover:bg-slate-800"
               >
                 Cancel
               </button>
@@ -410,16 +312,10 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ open, onClos
                 type="submit"
                 data-testid="profile-submit-button"
                 disabled={saving || signingOut}
-                className="px-4 py-2 text-sm font-semibold rounded-lg border-0 bg-blue-600 hover:bg-blue-700 text-white shadow-sm transition-colors disabled:opacity-50 flex items-center gap-1.5"
+                className="flex items-center gap-1.5 rounded-lg border-0 bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
               >
-                {saving ? (
-                  <>
-                    <LoaderCircle size={15} className="animate-spin" />
-                    <span>Saving Changes...</span>
-                  </>
-                ) : (
-                  <span>Save Changes</span>
-                )}
+                {saving && <LoaderCircle size={15} className="animate-spin" />}
+                {saving ? 'Saving…' : 'Save'}
               </button>
             </div>
           </div>
@@ -428,3 +324,60 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({ open, onClos
     </Modal>
   );
 };
+
+const INPUT =
+  'w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100';
+
+function ProfileField({ id, label, children }: { id: string; label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-xs font-medium text-slate-600 dark:text-slate-400">
+        {label}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+function PasswordField({
+  id,
+  label,
+  value,
+  onChange,
+  autoComplete,
+  placeholder,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  autoComplete: string;
+  placeholder?: string;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <ProfileField id={id} label={label}>
+      <div className="relative">
+        <input
+          id={id}
+          data-testid={`${id}-input`}
+          type={show ? 'text' : 'password'}
+          value={value}
+          onChange={e => onChange(e.target.value)}
+          className={`${INPUT} pr-9`}
+          placeholder={placeholder}
+          autoComplete={autoComplete}
+        />
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={show ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`}
+          onClick={() => setShow(v => !v)}
+          className="password-eye-btn absolute right-2.5 top-1/2 -translate-y-1/2 border-0 bg-transparent p-1 text-slate-400 hover:text-slate-600 focus:outline-none dark:hover:text-slate-200"
+        >
+          {show ? <EyeOff size={15} /> : <Eye size={15} />}
+        </button>
+      </div>
+    </ProfileField>
+  );
+}

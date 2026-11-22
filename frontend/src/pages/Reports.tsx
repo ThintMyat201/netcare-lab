@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Download, FileText, RefreshCw } from 'lucide-react';
-import { Button, Empty, ErrorBox, Loading, PageTitle, Select, Status, useData } from '../components/shared';
+import { Button, Empty, ErrorBox, Loading, PageTitle, Select, useData } from '../components/shared';
 import { time } from '../lib/api';
 import { downloadCSV } from '../lib/csv';
-import { CATEGORY_LABEL, duration, PRIORITY_LABEL, SHIFT_LABEL, TICKET_LABEL, TICKET_STEPS } from '../lib/flow';
+import { CATEGORY_LABEL, duration, SHIFT_LABEL, TICKET_LABEL, TICKET_STEPS } from '../lib/flow';
 import { Report, ShiftState } from '../lib/types';
 
 const PERIODS: [string, string][] = [
@@ -105,26 +105,6 @@ function ReportBody({ report }: { report: Report }) {
           </div>
         ))}
       </div>
-
-      <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <h2 className="mb-1 text-base font-bold text-slate-900 dark:text-slate-100">Tickets by step</h2>
-        <p className="mb-3 text-xs text-slate-500">
-          Where the faults reported in this period are now.
-          {t.overdue ? ` ${t.overdue} not fixed within their due time.` : ''} Priority:{' '}
-          {(['high', 'medium', 'low'] as const).map(p => `${PRIORITY_LABEL[p]} ${t.by_priority[p] || 0}`).join(' · ')}.
-        </p>
-        <ol className="grid grid-cols-2 gap-2 sm:grid-cols-5" data-testid="report-steps">
-          {TICKET_STEPS.map((step, i) => (
-            <li key={step} className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Step {i + 1}</span>
-              <div className="mt-1 flex items-center justify-between gap-2">
-                <Status value={step} />
-                <strong className="text-xl font-bold text-slate-900 dark:text-slate-100">{t[step]}</strong>
-              </div>
-            </li>
-          ))}
-        </ol>
-      </section>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">

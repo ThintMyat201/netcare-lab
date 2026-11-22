@@ -6,14 +6,10 @@ import { time } from '../lib/api';
 import { downloadCSV } from '../lib/csv';
 import {
   AuditFilters,
-  CATEGORIES,
-  CategoryKey,
   DayRange,
   RangePreset,
   applyFilters,
   auditPath,
-  categorize,
-  categoryLabel,
   csvRows,
   dayHeading,
   dayKeyOf,
@@ -32,17 +28,6 @@ const DEFAULT_PRESET: RangePreset = '30d';
 const NO_FILTERS: AuditFilters = { categories: [], actor: '', search: '' };
 const SERVER_LIMIT = 5000; // matches AUDIT_LIMIT in backend/reporting.py
 const PAGE_SIZE = 200;
-
-const CATEGORY_TONE: Record<CategoryKey, string> = {
-  security: 'bg-violet-500/10 text-violet-700 dark:text-violet-300',
-  team: 'bg-sky-500/10 text-sky-700 dark:text-sky-300',
-  shifts: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
-  inspections: 'bg-teal-500/10 text-teal-700 dark:text-teal-300',
-  incidents: 'bg-orange-500/10 text-orange-700 dark:text-orange-300',
-  network: 'bg-blue-500/10 text-blue-700 dark:text-blue-300',
-  inventory: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-  system: 'bg-slate-500/10 text-slate-600 dark:text-slate-300',
-};
 
 export function Audit() {
   const [preset, setPreset] = useState<RangePreset>(DEFAULT_PRESET);
@@ -77,22 +62,7 @@ export function Audit() {
   );
   const rows = useMemo(() => applyFilters(inRange, filters), [inRange, filters]);
 
-  // Facet counts reflect the date range plus the *other* filters, so each number is what you'd get by picking it.
-  const categoryCounts = useMemo(() => {
-    const base = applyFilters(inRange, { ...filters, categories: [] });
-    const counts = Object.fromEntries(CATEGORIES.map(c => [c.key, 0])) as Record<CategoryKey, number>;
-    base.forEach(a => counts[categorize(a.action)]++);
-    return counts;
-  }, [inRange, filters]);
-  const actors = useMemo(() => {
-    const counts = new Map<string, number>();
-    applyFilters(inRange, { ...filters, actor: '' }).forEach(a =>
-      counts.set(a.actor || 'System', (counts.get(a.actor || 'System') || 0) + 1),
-    );
-    return Array.from(counts, ([name, count]) => ({ name, count })).sort((a, b) => a.name.localeCompare(b.name));
-  }, [inRange, filters]);
-
-  const filtersActive = !!(filters.categories.length || filters.actor || filters.search.trim());
+  const filtersActive = !!filters.search.trim();
   const alerts = rows.filter(a => isAlertAction(a.action)).length;
   const truncated = inRange.length >= SERVER_LIMIT;
   const exportCtx = { range, filters, totalInRange: inRange.length };
@@ -155,8 +125,6 @@ export function Audit() {
         onCustomChange={setCustom}
         filters={filters}
         onFiltersChange={setFilters}
-        categoryCounts={categoryCounts}
-        actors={actors}
         disabled={busy && !data}
       />
 
@@ -220,7 +188,6 @@ export function Audit() {
                       </th>
                     </tr>
                     {day.items.map(a => {
-                      const cat = categorize(a.action);
                       const alert = isAlertAction(a.action);
                       return (
                         <tr
@@ -235,31 +202,12 @@ export function Audit() {
                         >
                           <td className="px-5 py-3 mono small whitespace-nowrap">{formatClock(a.timestamp)}</td>
                           <td className="px-5 py-3">
-                            <div className="flex flex-col items-start gap-1">
-                              <span className={`font-semibold ${alert ? 'text-rose-600 dark:text-rose-400' : ''}`}>
-                                {alert && <AlertTriangle size={12} className="inline mr-1 -mt-0.5" />}
-                                {a.action}
-                              </span>
-                              <button
-                                type="button"
-                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${CATEGORY_TONE[cat]}`}
-                                title={`Show only ${categoryLabel(cat)}`}
-                                onClick={() => setFilters(f => ({ ...f, categories: [cat] }))}
-                              >
-                                {categoryLabel(cat)}
-                              </button>
-                            </div>
+                            <span className={`font-semibold ${alert ? 'text-rose-600 dark:text-rose-400' : ''}`}>
+                              {alert && <AlertTriangle size={12} className="inline mr-1 -mt-0.5" />}
+                              {a.action}
+                            </span>
                           </td>
-                          <td className="px-5 py-3 whitespace-nowrap">
-                            <button
-                              type="button"
-                              className="hover:underline underline-offset-2"
-                              title={`Show only ${a.actor || 'System'}`}
-                              onClick={() => setFilters(f => ({ ...f, actor: a.actor || 'System' }))}
-                            >
-                              {a.actor || 'System'}
-                            </button>
-                          </td>
+                          <td className="px-5 py-3 whitespace-nowrap">{a.actor || 'System'}</td>
                           <td className="px-5 py-3 muted">
                             {splitReferences(a.detail).map((part, i) =>
                               part.ref ? (

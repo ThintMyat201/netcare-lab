@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Check, CheckCheck, Monitor, Search, Send, Wrench } from 'lucide-react';
+import { AlertTriangle, ArrowRight, Check, CheckCheck, LogOut, Monitor, Search, Send, Wrench } from 'lucide-react';
 import { useAuth } from '../context';
 import { api, errorText, time } from '../lib/api';
 import { dayKeyOf, todayKey, addDays } from '../lib/audit';
@@ -17,6 +17,7 @@ import {
   TICKET_LABEL,
 } from '../lib/flow';
 import { BoardPc, Checklist, Shift, ShiftBoard, Ticket, TicketRef } from '../lib/types';
+import { EndShiftModal } from '../components/ShiftActions';
 import {
   Button,
   Empty,
@@ -75,6 +76,8 @@ function AssistantChecklist() {
   };
 
   const pcs = board?.pcs || [];
+  const [ending, setEnding] = useState(false);
+  const allChecked = pcs.length > 0 && pcs.every(pc => pc.inspection || hasUnfixedFault(pc));
   const nextUnchecked = (after?: string) => {
     const from = after ? pcs.findIndex(p => p.id === after) : -1;
     return [...pcs.slice(from + 1), ...pcs.slice(0, from + 1)].find(p => !p.inspection && p.id !== after) || null;
@@ -99,7 +102,13 @@ function AssistantChecklist() {
                 <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
                   PCs in {board.shift.lab_name}
                 </h2>
-                <RestOkButton shiftId={board.shift.id} pcs={pcs} onDone={refreshAll} />
+                {allChecked ? (
+                  <Button variant="primary" id="checklist-end-shift" onClick={() => setEnding(true)}>
+                    <LogOut size={14} /> End Shift
+                  </Button>
+                ) : (
+                  <RestOkButton shiftId={board.shift.id} pcs={pcs} onDone={refreshAll} />
+                )}
               </div>
               <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-testid="pc-grid">
                 {pcs.map(pc => (
@@ -112,6 +121,15 @@ function AssistantChecklist() {
       )}
 
       <MyReports tickets={reports.data} error={reports.error} />
+
+      <EndShiftModal
+        shift={ending ? board?.shift || null : null}
+        onClose={() => setEnding(false)}
+        onEnded={() => {
+          setEnding(false);
+          refreshAll();
+        }}
+      />
 
       <InspectModal
         pc={inspecting}
@@ -129,12 +147,14 @@ function AssistantChecklist() {
 }
 
 /** One click for the PCs nobody reported: records each unchecked PC (without an unfixed fault) as passed. */
+/** A PC whose fault is still being fixed: nothing more to check on it this shift. */
+const hasUnfixedFault = (pc: BoardPc) =>
+  !!pc.open_ticket && ['new', 'assigned', 'in_progress'].includes(pc.open_ticket.status);
+
 function RestOkButton({ shiftId, pcs, onDone }: { shiftId: string; pcs: BoardPc[]; onDone: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const hasUnfixedFault = (pc: BoardPc) =>
-    !!pc.open_ticket && ['new', 'assigned', 'in_progress'].includes(pc.open_ticket.status);
   const rest = pcs.filter(pc => !pc.inspection && !hasUnfixedFault(pc));
   if (!rest.length) return null;
 
@@ -569,28 +589,11 @@ function InspectionRecords() {
       (result === 'all' || c.result === result) &&
       `${c.asset_tag} ${c.created_by_name} ${c.ticket?.number || ''}`.toLowerCase().includes(search.toLowerCase()),
   );
-  const scoped = (data || []).filter(inRange);
 
   return (
     <>
       <PageTitle title="Equipment Checklist" />
       <ErrorBox error={error} retry={load} />
-
-      <div className="mb-4 grid grid-cols-3 gap-3" data-testid="inspection-totals">
-        {[
-          ['Inspections', scoped.length],
-          ['All OK', scoped.filter(c => c.result === 'passed').length],
-          ['Faults reported', scoped.filter(c => c.result === 'failed').length],
-        ].map(([label, value]) => (
-          <div
-            key={label}
-            className="rounded-xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900"
-          >
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{label}</p>
-            <p className="text-2xl font-bold text-slate-900 dark:text-slate-100">{value}</p>
-          </div>
-        ))}
-      </div>
 
       <div className="listing-toolbar">
         <div className="filter-tabs">

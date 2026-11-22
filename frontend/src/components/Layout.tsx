@@ -19,10 +19,6 @@ import {
   ArrowUpRight,
   X,
   Search,
-  Activity,
-  Power,
-  CheckCircle2,
-  RotateCcw,
   MapPin,
   UserCog,
   type LucideIcon,
@@ -33,7 +29,7 @@ import { useAuth } from '../context';
 import { api, roleLabel } from '../lib/api';
 import { Overview, Shift } from '../lib/types';
 import logoNewApu from '../assets/logo_new_apu.jpg';
-import { isMonitoringSimActive, setMonitoringSimActive, getSharedFleetAps } from '../lib/workflow';
+import { isMonitoringSimActive, getSharedFleetAps } from '../lib/workflow';
 import { shiftWhen } from '../lib/flow';
 
 const QUICK_JUMP_ITEMS = [
@@ -91,8 +87,9 @@ const getNavigation = (role: string): NavGroup[] => {
         label: 'OPERATIONS',
         items: [
           ['/', 'Dashboard', LayoutDashboard],
-          ['/tickets', 'My Tickets', Tickets],
           ['/monitoring', 'Network Monitoring', Radio],
+          ['/tickets', 'My Tickets', Tickets],
+          ['/activity', 'My Activity', ScrollText],
         ],
       },
     ];
@@ -102,10 +99,10 @@ const getNavigation = (role: string): NavGroup[] => {
       label: 'OPERATIONS',
       items: [
         ['/', 'Dashboard', LayoutDashboard],
+        ['/monitoring', 'Network Monitoring', Radio],
         ['/shifts', 'Shift Schedule', CalendarDays],
         ['/checklists', 'Equipment Checklist', ClipboardCheck],
         ['/tickets', 'Incident Tickets', Tickets],
-        ['/monitoring', 'Network Monitoring', Radio],
       ],
     },
     {
@@ -194,8 +191,8 @@ export const Layout = ({ children }: { children: ReactNode }) => {
     return liveFleetAps.filter(a => a.status !== 'online');
   }, [liveFleetAps]);
 
-  const hasAlertActive = isAssistant ? shiftAlerts.length > 0 : todoCount > 0 || activeApAnomalies.length > 0;
-  const shouldShake = !isAssistant && activeApAnomalies.length > 0;
+  const todoItems = todo.filter(t => t.count > 0);
+  const bellCount = isAssistant ? shiftAlerts.length : todoCount + activeApAnomalies.length;
 
   useEffect(() => {
     if (!bellOpen) return;
@@ -379,237 +376,88 @@ export const Layout = ({ children }: { children: ReactNode }) => {
               {light ? <Moon size={17} /> : <Sun size={17} />}
             </button>
 
-            {/* Notification Bell with Role-Isolated Alerts */}
             <div className="notification-bell-wrap" ref={bellRef}>
               <button
                 type="button"
-                className={`icon-button notification-button ${hasAlertActive ? 'bell-alert-active' : ''}`}
+                className="icon-button notification-button relative"
                 data-testid="notification-bell"
-                title={
-                  isAssistant
-                    ? shiftAlerts.length
-                      ? 'Your shift needs you (click to view)'
-                      : 'Shift reminders'
-                    : todoCount
-                      ? `${todoCount} item(s) waiting for you (click to view)`
-                      : 'Notifications'
-                }
-                aria-label={
-                  isAssistant
-                    ? `${shiftAlerts.length} shift reminders`
-                    : `${todoCount} items waiting, ${activeApAnomalies.length} network alerts`
-                }
+                title="Notifications"
+                aria-label={`${bellCount} notifications`}
                 aria-expanded={bellOpen}
                 onClick={() => setBellOpen(v => !v)}
               >
-                <Bell size={18} className={shouldShake ? 'bell-icon-shake' : ''} />
-                {hasAlertActive ? (
+                <Bell size={18} />
+                {bellCount > 0 && (
                   <span
-                    className={`bell-badge-pill ${shouldShake ? 'animate-pulse' : 'assistant-shift-badge'}`}
+                    className="absolute -right-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold leading-none text-white"
                     data-testid="notification-badge-count"
                   >
-                    <span className="bell-badge-dot" />
-                    <span className="bell-badge-text">
-                      {isAssistant
-                        ? `${shiftAlerts.length} SHIFT${shiftAlerts.length > 1 ? 'S' : ''}`
-                        : todoCount
-                          ? `${todoCount} TO DO`
-                          : `${activeApAnomalies.length} FAULTS`}
-                    </span>
+                    {bellCount > 99 ? '99+' : bellCount}
                   </span>
-                ) : (
-                  <i className="normal-bell-dot" />
                 )}
               </button>
 
-              {/* Notification Dropdown Panel */}
               {bellOpen && (
                 <div
                   className="notification-dropdown"
                   data-testid="notification-dropdown"
                   role="region"
-                  aria-label={isAssistant ? 'Shift Schedule Reminders' : 'Active Fleet Alerts & Anomalies'}
+                  aria-label="Notifications"
                 >
-                  {isAssistant ? (
-                    <>
-                      <div className="notification-header">
-                        <div className="notification-header-title">
-                          <Bell size={15} />
-                          <strong>Shift Reminders</strong>
-                        </div>
-                        <span className={`notification-status-badge ${shiftAlerts.length ? 'alert' : 'nominal'}`}>
-                          {shiftAlerts.length ? 'Action needed' : 'Nothing due'}
-                        </span>
-                      </div>
-
-                      {shiftAlerts.length ? (
-                        <>
-                          <div className="notification-items-list">
-                            {shiftAlerts.map(s => (
-                              <div className="notification-item congested" key={s.id}>
-                                <div className="notif-item-head">
-                                  <span className="notif-tag">{s.lab_name}</span>
-                                  <span className="notif-badge congested">
-                                    {s.state === 'on_duty' ? 'Past end time' : 'Ready to start'}
-                                  </span>
-                                </div>
-                                <div className="notif-item-body">
-                                  <span>{shiftWhen(s)}</span>
-                                  <Link to="/shifts" onClick={() => setBellOpen(false)} className="notif-link">
-                                    {s.state === 'on_duty' ? 'End Shift' : 'Start Shift'} <ArrowUpRight size={12} />
-                                  </Link>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                          <div className="notification-footer">
-                            <Link to="/shifts" className="notif-footer-link" onClick={() => setBellOpen(false)}>
-                              Open My Shifts <ArrowUpRight size={13} />
-                            </Link>
-                          </div>
-                        </>
+                  <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+                    <strong className="text-sm text-slate-900 dark:text-slate-100">Notifications</strong>
+                    {bellCount > 0 && <span className="text-xs text-slate-500">{bellCount}</span>}
+                  </div>
+                  <div className="overflow-y-auto py-1">
+                    {isAssistant ? (
+                      shiftAlerts.length ? (
+                        shiftAlerts.map(s => (
+                          <BellRow
+                            key={s.id}
+                            to="/shifts"
+                            onClick={() => setBellOpen(false)}
+                            title={`${s.state === 'on_duty' ? 'End your shift' : 'Start your shift'} · ${s.lab_name}`}
+                            meta={s.state === 'on_duty' ? 'Past end time' : shiftWhen(s)}
+                            tone={s.state === 'on_duty' ? 'alert' : 'info'}
+                          />
+                        ))
                       ) : (
-                        <div className="notification-empty">
-                          <CheckCircle2 size={26} className="text-green" />
-                          <strong>Nothing due right now</strong>
-                          <p>When a shift of yours is ready to start, it appears here.</p>
-                          <Link to="/shifts" className="notif-link-center" onClick={() => setBellOpen(false)}>
-                            Open My Shifts <ArrowUpRight size={13} />
-                          </Link>
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <div className="notification-header">
-                        <div className="notification-header-title">
-                          <Bell size={15} />
-                          <strong>Waiting for you</strong>
-                        </div>
-                        <span className={`notification-status-badge ${todoCount ? 'alert' : 'nominal'}`}>
-                          {todoCount ? `${todoCount} to do` : 'All clear'}
-                        </span>
-                      </div>
-                      <div className="notification-items-list" data-testid="bell-todo">
-                        {todo.filter(t => t.count > 0).length ? (
-                          todo
-                            .filter(t => t.count > 0)
-                            .map(t => (
-                              <Link
-                                key={t.label}
-                                to={t.to}
-                                onClick={() => setBellOpen(false)}
-                                className="notification-item congested notif-link"
-                              >
-                                <strong>{t.count}</strong>&nbsp;{t.label} <ArrowUpRight size={12} />
-                              </Link>
-                            ))
-                        ) : (
-                          <p className="px-3 py-2 text-xs text-slate-500">
-                            {isAdmin
-                              ? 'No reports to assign and no fixes to verify.'
-                              : 'No new tickets assigned to you.'}
-                          </p>
-                        )}
-                      </div>
-                      <div className="notification-header">
-                        <div className="notification-header-title">
-                          <Radio size={15} />
-                          <strong>Fleet Alerts &amp; Telemetry</strong>
-                        </div>
-                        {activeApAnomalies.length > 0 ? (
-                          <span className="notification-status-badge alert">
-                            {activeApAnomalies.length} Anomalies Active
-                          </span>
-                        ) : (
-                          <span className="notification-status-badge nominal">All Systems Nominal</span>
-                        )}
-                      </div>
-
-                      {activeApAnomalies.length > 0 ? (
-                        <>
-                          <div className="notification-summary-chips">
-                            <span className="chip congested">
-                              <Activity size={12} /> {liveFleetAps.filter(a => a.status === 'congested').length}{' '}
-                              Congested
-                            </span>
-                            <span className="chip offline">
-                              <Power size={12} /> {liveFleetAps.filter(a => a.status === 'offline').length} Offline
-                            </span>
-                            <span className="chip stale">
-                              <Radio size={12} /> {liveFleetAps.filter(a => a.status === 'stale').length} Interrupted
-                            </span>
-                          </div>
-
-                          <div className="notification-items-list">
-                            {activeApAnomalies.map(ap => {
-                              const isCongested = ap.status === 'congested';
-                              const isOffline = ap.status === 'offline';
-                              const badgeClass = isCongested ? 'congested' : isOffline ? 'offline' : 'stale';
-                              const badgeText = isCongested
-                                ? `${ap.load}% Load`
-                                : isOffline
+                        <BellEmpty />
+                      )
+                    ) : todoItems.length || activeApAnomalies.length ? (
+                      <>
+                        {todoItems.length > 0 && <BellSection label="To do" />}
+                        {todoItems.map(t => (
+                          <BellRow
+                            key={t.label}
+                            to={t.to}
+                            onClick={() => setBellOpen(false)}
+                            title={`${t.count} ${t.label}`}
+                            tone="info"
+                          />
+                        ))}
+                        {activeApAnomalies.length > 0 && <BellSection label="Network" />}
+                        {activeApAnomalies.map(ap => (
+                          <BellRow
+                            key={ap.id}
+                            to={`/monitoring?ap=${ap.id}`}
+                            onClick={() => setBellOpen(false)}
+                            title={`${ap.tag} · ${ap.lab_name}`}
+                            meta={
+                              ap.status === 'congested'
+                                ? `${ap.load}% load`
+                                : ap.status === 'offline'
                                   ? 'Offline'
-                                  : 'Feed Interrupted';
-
-                              return (
-                                <div key={ap.id} className={`notification-item ${badgeClass}`}>
-                                  <div className="notif-item-head">
-                                    <span className="notif-tag">{ap.tag}</span>
-                                    <span className="notif-lab">{ap.lab_name}</span>
-                                    <span className={`notif-badge ${badgeClass}`}>{badgeText}</span>
-                                  </div>
-                                  <div className="notif-item-body">
-                                    <span>
-                                      {isCongested
-                                        ? `Airtime load (${ap.load}%) · ${ap.clients} clients`
-                                        : isOffline
-                                          ? 'Hardware / PoE link outage detected'
-                                          : 'Telemetry daemon timeout / interrupted'}
-                                    </span>
-                                    <Link
-                                      to={`/monitoring?ap=${ap.id}`}
-                                      onClick={() => setBellOpen(false)}
-                                      className="notif-link"
-                                    >
-                                      Investigate <ArrowUpRight size={12} />
-                                    </Link>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-
-                          <div className="notification-footer">
-                            <button
-                              type="button"
-                              className="notif-reset-btn"
-                              onClick={() => {
-                                setMonitoringSimActive(false);
-                                setSimAnomalyActive(false);
-                                setVersion(v => v + 1);
-                                setBellOpen(false);
-                              }}
-                            >
-                              <RotateCcw size={13} /> Reset Fleet to Healthy
-                            </button>
-                            <Link to="/monitoring" className="notif-footer-link" onClick={() => setBellOpen(false)}>
-                              Network Monitoring <ArrowUpRight size={13} />
-                            </Link>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="notification-empty">
-                          <CheckCircle2 size={26} className="text-green" />
-                          <strong>All Systems Nominal</strong>
-                          <p>All campus Access Points reporting healthy telemetry. Zero active fleet anomalies.</p>
-                          <Link to="/monitoring" className="notif-link-center" onClick={() => setBellOpen(false)}>
-                            Open Network Monitoring <ArrowUpRight size={13} />
-                          </Link>
-                        </div>
-                      )}
-                    </>
-                  )}
+                                  : 'No data'
+                            }
+                            tone={ap.status === 'congested' ? 'warn' : 'alert'}
+                          />
+                        ))}
+                      </>
+                    ) : (
+                      <BellEmpty />
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -671,3 +519,43 @@ export const Layout = ({ children }: { children: ReactNode }) => {
     </div>
   );
 };
+
+const BELL_TONE = {
+  alert: 'bg-rose-500',
+  warn: 'bg-amber-500',
+  info: 'bg-blue-500',
+};
+
+function BellSection({ label }: { label: string }) {
+  return <p className="px-4 pb-1 pt-2.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</p>;
+}
+
+function BellRow({
+  to,
+  title,
+  meta,
+  tone,
+  onClick,
+}: {
+  to: string;
+  title: string;
+  meta?: string;
+  tone: keyof typeof BELL_TONE;
+  onClick: () => void;
+}) {
+  return (
+    <Link
+      to={to}
+      onClick={onClick}
+      className="flex items-center gap-2.5 px-4 py-2 text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800/60"
+    >
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${BELL_TONE[tone]}`} />
+      <span className="min-w-0 flex-1 truncate">{title}</span>
+      {meta && <span className="shrink-0 text-xs text-slate-500">{meta}</span>}
+    </Link>
+  );
+}
+
+function BellEmpty() {
+  return <p className="px-4 py-6 text-center text-sm text-slate-500">No notifications</p>;
+}

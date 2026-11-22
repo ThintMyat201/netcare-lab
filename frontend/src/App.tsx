@@ -63,6 +63,7 @@ const Protected = () => {
             <Route path="/monitoring" element={<Monitoring />} />
             <Route path="/tickets" element={<Tickets />} />
             <Route path="/alerts" element={<Alerts />} />
+            <Route path="/activity" element={<MyActivity />} />
             {/* Network Engineers strictly focused on AP telemetry & incident tickets: redirect checklists, shifts, and administration */}
             <Route path="/checklists" element={<Navigate to="/tickets" replace />} />
             <Route path="/shifts" element={<Navigate to="/tickets" replace />} />

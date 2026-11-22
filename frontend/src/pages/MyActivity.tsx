@@ -1,182 +1,206 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { AlertTriangle, CalendarDays, ChevronLeft, ChevronRight, ClipboardCheck, RefreshCw } from 'lucide-react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import { useAuth } from '../context';
 import { Button, Empty, ErrorBox, Loading, PageTitle, useData } from '../components/shared';
-import { addDays, auditPath, dayHeading, formatClock, splitReferences, todayKey } from '../lib/audit';
+import { ActivityLogFilters } from '../components/ActivityLogFilters';
+import {
+  AuditFilters,
+  DayRange,
+  RangePreset,
+  applyFilters,
+  auditPath,
+  dayHeading,
+  dayKeyOf,
+  formatClock,
+  isAlertAction,
+  rangeLabel,
+  resolveRange,
+  splitReferences,
+  todayKey,
+} from '../lib/audit';
 import { AuditEntry } from '../lib/types';
 
-/** The work an IT Assistant contributes: inspecting, reporting faults and running shifts.
- *  (Engineers fix the faults; sign-ins, refusals and profile edits are left out.) */
-type Kind = 'inspection' | 'fault' | 'shift';
-const KIND_OF: [RegExp, Kind][] = [
-  [/^(pc inspected|checklist submitted)$/i, 'inspection'],
-  [/^(fault reported|incident reported)$/i, 'fault'],
-  [/^shift (started|completed|acknowledged)$/i, 'shift'],
-];
-const kindOf = (action = ''): Kind | null => KIND_OF.find(([re]) => re.test(action))?.[1] ?? null;
+const DEFAULT_PRESET: RangePreset = 'today';
+const NO_FILTERS: AuditFilters = { categories: [], actor: '', search: '' };
+const SERVER_LIMIT = 500; // matches MY_ACTIVITY_LIMIT in backend/reporting.py
 
-const KIND_STYLE: Record<Kind, { icon: typeof ClipboardCheck; tone: string }> = {
-  inspection: { icon: ClipboardCheck, tone: 'text-teal-600 dark:text-teal-300 bg-teal-500/10' },
-  fault: { icon: AlertTriangle, tone: 'text-amber-600 dark:text-amber-300 bg-amber-500/10' },
-  shift: { icon: CalendarDays, tone: 'text-violet-600 dark:text-violet-300 bg-violet-500/10' },
-};
-
-// backend/tickets.py: a 'PC inspected' detail is "<tag> · all checks passed" or "<tag> · fault: <checks> · INC-n"
-const checklistOutcome = (detail = '') => {
-  const failed = /·\s*fault:/i.test(detail) || /·\s*failed\s*·/i.test(detail);
-  return { failed, tickets: failed ? 1 : 0 };
-};
-
-/** Readable wording for the backend's action names. */
-const label = (a: AuditEntry) => {
-  if (kindOf(a.action) === 'inspection')
-    return checklistOutcome(a.detail).failed ? 'Inspected a PC · fault reported' : 'Inspected a PC · all OK';
-  if (kindOf(a.action) === 'fault') return 'Reported a fault';
-  if (/^shift started$/i.test(a.action)) return 'Started a shift';
-  if (/^shift completed$/i.test(a.action)) return 'Ended a shift with a handover';
-  return a.action;
-};
-
+/** The signed-in assistant's or engineer's own activity, laid out like the administrator's Activity Log. */
 export function MyActivity() {
   const { user } = useAuth();
-  const today = todayKey();
-  const [day, setDay] = useState(today);
-  const { data, error, busy, load } = useData<AuditEntry[]>(
-    auditPath({ from: day, to: day }).replace('/audit', '/audit/mine'),
-  );
+  const [preset, setPreset] = useState<RangePreset>(DEFAULT_PRESET);
+  const [custom, setCustom] = useState<DayRange>(() => ({ from: todayKey(), to: todayKey() }));
+  const [filters, setFilters] = useState<AuditFilters>(NO_FILTERS);
+
+  const range = useMemo(() => resolveRange(preset, custom), [preset, custom]);
+  const { data, error, busy, load } = useData<AuditEntry[]>(auditPath(range).replace('/audit', '/audit/mine'));
 
   useEffect(() => {
     const refresh = () => load();
     window.addEventListener('atlas-workflow-updated', refresh);
     return () => window.removeEventListener('atlas-workflow-updated', refresh);
-  }, [day]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [range.from, range.to]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const entries = useMemo(() => (data || []).filter(a => kindOf(a.action)), [data]);
+  const inRange = useMemo(
+    () =>
+      (data || []).filter(a => {
+        const day = a.timestamp ? dayKeyOf(a.timestamp) : '';
+        return (!range.from || day >= range.from) && (!range.to || day <= range.to);
+      }),
+    [data, range.from, range.to],
+  );
+  const rows = useMemo(() => applyFilters(inRange, filters), [inRange, filters]);
+  const searching = !!filters.search.trim();
+  const truncated = inRange.length >= SERVER_LIMIT;
 
-  const totals = useMemo(() => {
-    let inspections = 0;
-    let failed = 0;
-    let faults = 0;
-    let handovers = 0;
-    for (const a of entries) {
-      const kind = kindOf(a.action);
-      if (kind === 'inspection') {
-        const o = checklistOutcome(a.detail);
-        inspections++;
-        if (o.failed) failed++;
-        faults += o.tickets;
-      } else if (kind === 'fault') faults++;
-      else if (/^shift completed$/i.test(a.action)) handovers++;
+  const days = useMemo(() => {
+    const groups: { key: string; items: AuditEntry[] }[] = [];
+    for (const a of rows) {
+      const key = dayKeyOf(a.timestamp);
+      if (groups[groups.length - 1]?.key === key) groups[groups.length - 1].items.push(a);
+      else groups.push({ key, items: [a] });
     }
-    return { inspections, failed, faults, handovers };
-  }, [entries]);
+    return groups;
+  }, [rows]);
+  const today = todayKey();
 
-  const stats = [
-    {
-      key: 'inspections',
-      label: 'Inspections',
-      value: totals.inspections,
-      sub: totals.failed ? `${totals.failed} with faults` : 'all passed',
-    },
-    { key: 'faults', label: 'Faults reported', value: totals.faults, sub: 'sent to the administrator' },
-    { key: 'handovers', label: 'Shifts completed', value: totals.handovers, sub: 'with a handover' },
-  ];
+  const resetAll = () => {
+    setFilters(NO_FILTERS);
+    setPreset(DEFAULT_PRESET);
+  };
 
   return (
     <>
-      <PageTitle title="Daily Activity Log">
-        <div className="flex items-center gap-1.5" role="group" aria-label="Choose day">
-          <Button id="activity-prev-day" aria-label="Previous day" onClick={() => setDay(d => addDays(d, -1))}>
-            <ChevronLeft size={15} />
-          </Button>
-          <span className="min-w-[11rem] text-center text-sm font-semibold" data-testid="activity-day">
-            {dayHeading(day, today)}
-          </span>
-          <Button
-            id="activity-next-day"
-            aria-label="Next day"
-            disabled={day >= today}
-            onClick={() => setDay(d => (d >= today ? d : addDays(d, 1)))}
-          >
-            <ChevronRight size={15} />
-          </Button>
-          <Button id="activity-refresh" aria-label="Refresh" onClick={load} disabled={busy}>
-            <RefreshCw size={15} className={busy ? 'spin' : ''} />
-          </Button>
-        </div>
+      <PageTitle title="My Activity">
+        <Button id="activity-refresh" onClick={load} disabled={busy}>
+          <RefreshCw size={15} className={busy ? 'spin' : ''} />
+          Refresh
+        </Button>
       </PageTitle>
 
       <ErrorBox error={error} retry={load} />
 
-      <div className="grid grid-cols-3 gap-3 mb-5" data-testid="activity-totals">
-        {stats.map(s => (
-          <div
-            key={s.key}
-            data-testid={`activity-total-${s.key}`}
-            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3"
-          >
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{s.label}</p>
-            <p className="text-2xl font-bold text-slate-900 dark:text-slate-100 leading-tight">{s.value}</p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">{s.sub}</p>
-          </div>
-        ))}
+      <ActivityLogFilters
+        preset={preset}
+        onPresetChange={setPreset}
+        custom={custom}
+        onCustomChange={setCustom}
+        filters={filters}
+        onFiltersChange={setFilters}
+        disabled={busy && !data}
+      />
+
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-xs text-slate-500 dark:text-slate-400">
+        <span data-testid="activity-count" aria-live="polite">
+          {data ? (
+            <>
+              <strong className="text-slate-800 dark:text-slate-200">{rows.length.toLocaleString()}</strong>
+              {searching ? ` of ${inRange.length.toLocaleString()}` : ''} events · {rangeLabel(range)} (MYT)
+            </>
+          ) : (
+            'Loading events…'
+          )}
+        </span>
+        {(searching || preset !== DEFAULT_PRESET) && (
+          <button type="button" className="text-button" data-testid="activity-reset" onClick={resetAll}>
+            Reset filters
+          </button>
+        )}
       </div>
+
+      {truncated && (
+        <div className="notice mb-3" data-testid="activity-truncated">
+          Showing your newest {SERVER_LIMIT.toLocaleString()} events in this range. Narrow the date range to see older
+          events.
+        </div>
+      )}
 
       {busy && !data ? (
         <Loading />
-      ) : entries.length ? (
-        <ol
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-100 dark:divide-slate-800/60"
-          data-testid="activity-timeline"
-        >
-          {entries.map(a => {
-            const kind = kindOf(a.action)!;
-            const { icon: Icon, tone } = KIND_STYLE[kind];
-            const failed = kind === 'inspection' && checklistOutcome(a.detail).failed;
-            return (
-              <li key={a.id} className="flex items-start gap-3 px-4 py-3" data-testid={`activity-${a.id}`}>
-                <span className="font-mono text-xs text-slate-500 w-16 flex-shrink-0 pt-1.5">
-                  {formatClock(a.timestamp).slice(0, 5)}
-                </span>
-                <span
-                  className={`flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-lg ${
-                    failed ? KIND_STYLE.fault.tone : tone
-                  }`}
-                >
-                  {failed ? <AlertTriangle size={14} /> : <Icon size={14} />}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{label(a)}</p>
-                  <p className="text-xs text-slate-600 dark:text-slate-400 break-words">
-                    {splitReferences(a.detail).map((part, i) =>
-                      part.ref ? (
-                        <span key={i} className="font-mono">
-                          {part.text}
+      ) : rows.length ? (
+        <div className="table-wrap w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
+          <div className="w-full overflow-x-auto">
+            <table className="data-table w-full text-left text-sm border-collapse" data-testid="activity-table">
+              <thead>
+                <tr className="border-b border-slate-100 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-900/50 text-xs font-semibold tracking-wider text-slate-500 uppercase">
+                  <th className="px-5 py-3.5 w-28">TIME (MYT)</th>
+                  <th className="px-5 py-3.5">ACTION</th>
+                  <th className="px-5 py-3.5">DETAILS</th>
+                </tr>
+              </thead>
+              <tbody>
+                {days.map(day => (
+                  <Fragment key={day.key}>
+                    <tr className="bg-slate-50 dark:bg-slate-800/40" data-testid={`activity-day-${day.key}`}>
+                      <th
+                        colSpan={3}
+                        scope="rowgroup"
+                        className="px-5 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300"
+                      >
+                        {dayHeading(day.key, today)}
+                        <span className="ml-2 font-normal text-slate-500">
+                          {day.items.length} event{day.items.length === 1 ? '' : 's'}
                         </span>
-                      ) : (
-                        <Fragment key={i}>{part.text}</Fragment>
-                      ),
-                    )}
-                  </p>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+                      </th>
+                    </tr>
+                    {day.items.map(a => {
+                      const alert = isAlertAction(a.action);
+                      return (
+                        <tr
+                          key={a.id}
+                          data-testid={`activity-${a.id}`}
+                          title={a.timestamp}
+                          className={`border-t border-slate-100 dark:border-slate-800/60 transition-colors ${
+                            alert
+                              ? 'bg-rose-500/5 hover:bg-rose-500/10'
+                              : 'hover:bg-slate-50/50 dark:hover:bg-slate-800/30'
+                          }`}
+                        >
+                          <td className="px-5 py-3 mono small whitespace-nowrap">{formatClock(a.timestamp)}</td>
+                          <td className="px-5 py-3">
+                            <span className={`font-semibold ${alert ? 'text-rose-600 dark:text-rose-400' : ''}`}>
+                              {alert && <AlertTriangle size={12} className="inline mr-1 -mt-0.5" />}
+                              {a.action}
+                            </span>
+                          </td>
+                          <td className="px-5 py-3 muted">
+                            {splitReferences(a.detail).map((part, i) =>
+                              part.ref ? (
+                                <button
+                                  key={i}
+                                  type="button"
+                                  className="mono text-blue-600 dark:text-blue-400 hover:underline underline-offset-2"
+                                  title={`Show all my activity for ${part.text}`}
+                                  onClick={() => setFilters(f => ({ ...f, search: part.text }))}
+                                >
+                                  {part.text}
+                                </button>
+                              ) : (
+                                <Fragment key={i}>{part.text}</Fragment>
+                              ),
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
       ) : (
         <Empty
           id="activity-empty"
           text={
-            day === today ? (
+            inRange.length ? (
               <>
-                Nothing logged yet today.{' '}
-                <Link to="/shifts" className="text-sky-500 hover:underline">
-                  Go to My Shifts
-                </Link>
+                No events match this search.{' '}
+                <button type="button" className="text-button" onClick={() => setFilters(NO_FILTERS)}>
+                  Clear search
+                </button>
               </>
             ) : (
-              'No activity on this day.'
+              `No activity ${preset === 'all' ? 'yet' : `in ${rangeLabel(range)}`}.`
             )
           }
         />

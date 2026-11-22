@@ -15,7 +15,6 @@ import {
 } from 'lucide-react';
 import { ErrorBox, Loading, Select, SectionHead, Status, useData } from '../components/shared';
 import { APTable, TrafficChart } from '../components/Telemetry';
-import { WorkflowPipeline } from '../components/WorkflowSteps';
 import { ShiftProgress } from '../components/ShiftActions';
 import { useAuth } from '../context';
 import { time } from '../lib/api';
@@ -246,8 +245,6 @@ export default function Dashboard() {
           </Link>
         ))}
       </div>
-
-      <WorkflowPipeline counts={c} role={user.role} />
 
       <div className="mb-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
         {isAdmin && (
