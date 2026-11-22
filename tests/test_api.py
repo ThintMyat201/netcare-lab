@@ -178,6 +178,32 @@ def test_assistant_starts_inspects_and_ends_a_shift(client, login):
     assert inspect(client, "pc-03").status_code == 409  # off duty again
 
 
+def test_assistant_reports_only_faults_then_marks_the_rest_ok(client, login):
+    login(ASSISTANT)
+    rest_ok = {"shift_id": "shift-seed-0"}
+    assert client.post("/api/checklists/rest-ok", json=rest_ok).status_code == 409  # not on duty yet
+    start_shift(client)
+    report(client, pc="pc-02", fail=("display",), notes="No signal on the monitor.")
+
+    marked = client.post("/api/checklists/rest-ok", json=rest_ok).json()
+    # pc-02 was just reported, pc-03 has a fault still waiting for an engineer: neither is marked OK.
+    assert marked == {"marked": 8, "skipped_open_fault": ["PC-CL-A-03"]}
+    assert client.post("/api/checklists/rest-ok", json=rest_ok).json()["marked"] == 0  # safe to repeat
+
+    pcs = {p["id"]: p for p in client.get("/api/shifts/shift-seed-0/board").json()["pcs"]}
+    assert pcs["pc-01"]["inspection"]["result"] == "passed"
+    assert pcs["pc-02"]["inspection"]["result"] == "failed"
+    assert pcs["pc-03"]["inspection"] is None
+
+    # The only unchecked PC already has its fault reported, so no handover reason is needed.
+    done = client.post("/api/shifts/shift-seed-0/end", json={"handover_notes": ""}).json()
+    assert done["state"] == "completed"
+    assert done["handover_summary"] == "9/10 PCs inspected · 1 with a fault reported."
+
+    login(ENGINEER)
+    assert client.post("/api/checklists/rest-ok", json=rest_ok).status_code == 403
+
+
 def test_only_the_assigned_assistant_works_a_shift(client, login):
     login(ADMIN)
     shift = add_shift(client, from_now(-60), from_now(120)).json()  # Nina's, under way

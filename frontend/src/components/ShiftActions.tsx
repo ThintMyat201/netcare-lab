@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { CheckCheck, ClipboardCheck, LogIn, LogOut } from 'lucide-react';
 import { api, errorText } from '../lib/api';
-import { announceWorkflowChange, currentShift, NOTE_MIN, shiftWhen, startHint } from '../lib/flow';
+import { announceWorkflowChange, currentShift, shiftWhen, startHint } from '../lib/flow';
 import { Shift } from '../lib/types';
 import { Button, ErrorBox, Field, Modal, Status } from './shared';
 
@@ -47,10 +47,7 @@ export function EndShiftModal({ shift, onClose, onEnded }: EndProps) {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!shift) return;
-    if (remaining > 0 && notes.trim().length < NOTE_MIN) {
-      setError(`${remaining} PC(s) were not inspected. Say why (at least ${NOTE_MIN} characters).`);
-      return;
-    }
+    // The server decides whether a note is required: PCs whose fault is already reported need no explanation.
     setBusy(true);
     setError('');
     try {
@@ -82,7 +79,7 @@ export function EndShiftModal({ shift, onClose, onEnded }: EndProps) {
           <Field
             id="handover-notes"
             label={
-              remaining > 0 ? `${remaining} PC(s) not inspected: why? (required)` : 'Note for the next shift (optional)'
+              remaining > 0 ? `${remaining} PC(s) not inspected: why?` : 'Note for the next shift (optional)'
             }
           >
             <textarea

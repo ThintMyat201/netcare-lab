@@ -48,6 +48,16 @@ def _this_shift(s):
     return query
 
 
+async def _known_faults_unchecked(s):
+    """PCs not inspected on this shift that already have a fault waiting to be fixed: nothing to explain."""
+    pcs = await db.assets.distinct('id', {'kind': 'PC', 'lab_id': s['lab_id'], 'archived': False})
+    done = await db.checklists.distinct('asset_id', _this_shift(s))
+    faulty = await db.tickets.distinct(
+        'asset_id', {'asset_id': {'$in': pcs}, 'status': {'$in': ['new', 'assigned', 'in_progress']}}
+    )
+    return len(set(faulty) - set(done))
+
+
 async def shift_progress(s):
     """PCs in the shift's lab, how many were inspected on this shift, and how many of those had a fault."""
     pcs = await db.assets.count_documents({'kind': 'PC', 'lab_id': s['lab_id'], 'archived': False})
@@ -249,7 +259,7 @@ async def end_shift(id: str, body: ShiftEndInput, user=Depends(current)):
     if state != 'on_duty':
         raise HTTPException(409, 'Start the shift before ending it.')
     notes = body.handover_notes.strip()
-    remaining = progress['workstations'] - progress['inspected']
+    remaining = progress['workstations'] - progress['inspected'] - await _known_faults_unchecked(row)
     if remaining > 0 and len(notes) < HANDOVER_MIN:
         raise HTTPException(
             422,
@@ -314,7 +324,7 @@ async def keep_demo_shifts_current():
     """Demo mode only. A seeded shift nobody has worked follows the clock (and its seeded assistant and lab);
     one that was started stays where it is until the next campus day, when it starts fresh. It never moves onto
     another shift of the same assistant."""
-    if not DEMO:
+    if not DEMO or await db.meta.find_one({'key': 'demo_roster_off'}):  # cleared for practice: no seeded shifts
         return
     at = now()
     today = at.replace(hour=0, minute=0, second=0, microsecond=0)

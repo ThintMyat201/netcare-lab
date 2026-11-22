@@ -84,7 +84,7 @@ function AssistantChecklist() {
     <>
       <PageTitle
         title="Equipment Checklist"
-        subtitle="While you are on duty, check every PC in your lab. A failed check sends a fault report to the administrator."
+        subtitle="While you are on duty, report the PCs in your lab that have a fault, then mark the rest OK. A failed check sends a fault report to the administrator."
       />
       <ErrorBox error={shifts.error || boardError} retry={refreshAll} />
 
@@ -100,10 +100,15 @@ function AssistantChecklist() {
           ) : (
             <section aria-label="PCs to inspect">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                  PCs in {board.shift.lab_name}
-                </h2>
-                <span className="text-xs text-slate-500">Choose a PC to inspect it.</span>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                    PCs in {board.shift.lab_name}
+                  </h2>
+                  <span className="text-xs text-slate-500">
+                    Report only the PCs with a fault, then mark the rest OK in one go.
+                  </span>
+                </div>
+                <RestOkButton shiftId={board.shift.id} pcs={pcs} onDone={refreshAll} />
               </div>
               <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5" data-testid="pc-grid">
                 {pcs.map(pc => (
@@ -128,6 +133,65 @@ function AssistantChecklist() {
         }}
         onNext={pc => setInspecting(pc)}
       />
+    </>
+  );
+}
+
+/** One click for the PCs nobody reported: records each unchecked PC (without an unfixed fault) as passed. */
+function RestOkButton({ shiftId, pcs, onDone }: { shiftId: string; pcs: BoardPc[]; onDone: () => void }) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const hasUnfixedFault = (pc: BoardPc) =>
+    !!pc.open_ticket && ['new', 'assigned', 'in_progress'].includes(pc.open_ticket.status);
+  const rest = pcs.filter(pc => !pc.inspection && !hasUnfixedFault(pc));
+  if (!rest.length) return null;
+
+  const markOk = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      await api.post('/checklists/rest-ok', { shift_id: shiftId });
+      announceWorkflowChange();
+      setConfirming(false);
+      onDone();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <Button variant="primary" id="mark-rest-ok" onClick={() => setConfirming(true)}>
+        <CheckCheck size={14} /> Mark the rest OK ({rest.length})
+      </Button>
+      <Modal
+        open={confirming}
+        onClose={() => !busy && setConfirming(false)}
+        title="Mark the rest OK?"
+        id="rest-ok-dialog"
+      >
+        <div className="flex flex-col gap-3">
+          <p className="text-sm text-slate-700 dark:text-slate-300">
+            {rest.length} PC(s) will be recorded as passing all five checks:
+          </p>
+          <p className="font-mono text-xs text-slate-500">{rest.map(pc => pc.tag).join(', ')}</p>
+          <p className="text-xs text-slate-500">
+            Only do this after reporting every PC with a fault. PCs whose fault is still being fixed are left out.
+          </p>
+          <ErrorBox error={error} />
+          <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 pt-3 dark:border-slate-800">
+            <Button variant="outline" id="rest-ok-cancel" disabled={busy} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+            <Button variant="primary" id="rest-ok-confirm" disabled={busy} onClick={markOk}>
+              <Check size={14} /> {busy ? 'Saving…' : `Mark ${rest.length} OK`}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </>
   );
 }

@@ -60,6 +60,10 @@ class ChecklistInput(Input):
     notes: str = Field(default='', max_length=2000)
 
 
+class RestOkInput(Input):
+    shift_id: str
+
+
 class TicketInput(Input):
     """An administrator logs a fault directly (a phone call, an e-mail, a monitoring alert)."""
 
@@ -264,6 +268,57 @@ async def submit_checklist(body: ChecklistInput, user=Depends(current)):
             outcome = 'all checks passed'
         await audit(user, 'PC inspected', f'{asset["tag"]} · {outcome}', row['id'])
         return {**row, 'replayed': False}
+
+
+@router.post('/checklists/rest-ok')
+async def mark_rest_ok(body: RestOkInput, user=Depends(current)):
+    """The assistant reports only the faulty PCs; this records every PC not yet inspected on the shift as passed.
+    PCs with a fault still waiting to be fixed are left alone. Safe to repeat: it only touches unchecked PCs."""
+    await authorize(user, 'inspect')
+    shift = await db.shifts.find_one(
+        {'id': body.shift_id, 'assistant_id': user['id'], 'cancelled': False, 'completed_at': None},
+        {'_id': 0},
+    )
+    if not shift or not shift.get('started_at'):
+        raise HTTPException(409, 'Start your shift before marking PCs as OK.')
+    async with lease(f'rest-ok:{shift["id"]}'):
+        pcs = await db.assets.find({'kind': 'PC', 'lab_id': shift['lab_id'], 'archived': False}, {'_id': 0}).to_list(
+            500
+        )
+        done = await db.checklists.distinct(
+            'asset_id', {'shift_id': shift['id'], 'created_at': {'$gte': shift['started_at']}}
+        )
+        faulty = await db.tickets.distinct(
+            'asset_id',
+            {'asset_id': {'$in': [p['id'] for p in pcs]}, 'status': {'$in': ['new', 'assigned', 'in_progress']}},
+        )
+        todo = [p for p in pcs if p['id'] not in done and p['id'] not in faulty]
+        checks = {c: 'pass' for c in CHECKS}
+        for asset in todo:
+            row = {
+                'id': uid(),
+                'request_id': uid(),
+                'asset_id': asset['id'],
+                'checks': checks,
+                'notes': 'Marked OK with the rest of the lab (no fault found).',
+                'fingerprint': '',
+                'asset_tag': asset['tag'],
+                'lab_id': asset.get('lab_id'),
+                'lab_name': asset.get('lab_name'),
+                'shift_id': shift['id'],
+                'result': 'passed',
+                'failed_checks': [],
+                'ticket': None,
+                'created_by': user['id'],
+                'created_by_name': user['name'],
+                'created_at': stamp(),
+            }
+            await db.checklists.insert_one(row)
+            await confirm_fix(asset, user)
+        if todo:
+            await audit(user, 'PCs marked OK', f'{shift["lab_name"]} · {len(todo)} PC(s): no fault found', shift['id'])
+    skipped = [p['tag'] for p in pcs if p['id'] in faulty and p['id'] not in done]
+    return {'marked': len(todo), 'skipped_open_fault': skipped}
 
 
 @router.get('/checklists', response_model=list[Document])
