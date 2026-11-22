@@ -4,6 +4,7 @@ import { api, errorText } from '../lib/api';
 import { PageTitle, Button, Modal, Field, Select, ErrorBox, Loading, Empty, useData } from '../components/shared';
 import { CampusLocation, CAMPUS_LOCATIONS, computeAutoRoomCode } from '../lib/workflow';
 import { Asset } from '../lib/types';
+import { alertDialog, confirmDialog } from '../components/ConfirmDialog';
 
 const ZONE_PILLS = [
   { key: 'all', label: 'All Zones' },
@@ -200,19 +201,20 @@ export default function Locations() {
   const handleDelete = async (loc: CampusLocation) => {
     const eqCount = loc.equipment_count ?? 0;
     if (eqCount > 0) {
-      alert(
-        `Cannot delete location [${loc.code}] ${loc.name} because it currently has ${eqCount} active equipment installed (${loc.workstation_count || 0} workstations, ${loc.ap_count || 0} APs).\n\nPlease reassign or archive all equipment in Hardware Inventory before removing this room.`,
-      );
+      await alertDialog({
+        title: "This location can't be deleted yet",
+        message: `[${loc.code}] ${loc.name} still has ${eqCount} piece${eqCount === 1 ? '' : 's'} of equipment (${loc.workstation_count || 0} workstations, ${loc.ap_count || 0} access points).\n\nMove or archive them in Hardware Inventory first, then try again.`,
+      });
       return;
     }
 
-    if (
-      !window.confirm(
-        `Are you sure you want to remove location [${loc.code}] ${loc.name}? This action cannot be undone.`,
-      )
-    ) {
-      return;
-    }
+    const ok = await confirmDialog({
+      title: `Delete ${loc.name}?`,
+      message: `Location [${loc.code}] ${loc.name} will be removed. This cannot be undone.`,
+      confirmLabel: 'Delete location',
+      tone: 'danger',
+    });
+    if (!ok) return;
 
     setBusy(true);
     setError('');

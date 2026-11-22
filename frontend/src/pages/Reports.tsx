@@ -5,6 +5,7 @@ import { time } from '../lib/api';
 import { downloadCSV } from '../lib/csv';
 import { CATEGORY_LABEL, duration, SHIFT_LABEL, TICKET_LABEL, TICKET_STEPS } from '../lib/flow';
 import { Report, ShiftState } from '../lib/types';
+import { alertDialog } from '../components/ConfirmDialog';
 
 const PERIODS: [string, string][] = [
   ['1', 'Last 24 hours'],
@@ -236,7 +237,10 @@ const escape = (v: unknown) =>
 function printReport(r: Report, periodLabel: string) {
   const win = window.open('', '_blank');
   if (!win) {
-    alert('Allow pop-ups for this site to export the PDF.');
+    alertDialog({
+      title: 'Pop-ups are blocked',
+      message: 'Your browser blocked the PDF window. Allow pop-ups for this site, then click PDF again.',
+    });
     return;
   }
   const table = (head: string[], rows: unknown[][]) =>

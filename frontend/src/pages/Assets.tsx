@@ -27,6 +27,7 @@ import {
   computeNextDevice,
 } from '../lib/workflow';
 import { Asset } from '../lib/types';
+import { confirmDialog } from '../components/ConfirmDialog';
 
 const ZONE_ICONS: Record<string, any> = {
   labs: Cpu,
@@ -225,7 +226,13 @@ export function Assets() {
   };
 
   const archive = async (a: any) => {
-    if (!window.confirm(`Archive equipment ${a.tag}? Existing inspection logs and tickets will be retained.`)) return;
+    const ok = await confirmDialog({
+      title: `Archive ${a.tag}?`,
+      message:
+        'It will be moved out of active inventory. Its inspection history and tickets are kept, and you can restore it later.',
+      confirmLabel: 'Archive',
+    });
+    if (!ok) return;
     setBusy(true);
     setError('');
     try {
@@ -258,7 +265,13 @@ export function Assets() {
   };
 
   const handleDelete = async (a: any) => {
-    if (!window.confirm(`Permanently delete equipment ${a.tag}? This cannot be undone.`)) return;
+    const ok = await confirmDialog({
+      title: `Delete ${a.tag} permanently?`,
+      message: 'This removes the equipment from the system. This cannot be undone.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setBusy(true);
     setError('');
     try {

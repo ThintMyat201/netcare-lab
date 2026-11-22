@@ -18,6 +18,7 @@ import {
   useData,
 } from '../components/shared';
 import { EndShiftModal, ShiftProgress, startShift } from '../components/ShiftActions';
+import { confirmDialog } from '../components/ConfirmDialog';
 
 type Tab = 'today' | 'upcoming' | 'history' | 'all';
 const TABS: [Tab, string][] = [
@@ -76,14 +77,27 @@ export default function Shifts() {
 
   const start = (s: Shift) =>
     run(() => startShift(s), `You are on duty in ${s.lab_name}. Inspect each PC in the Equipment Checklist.`);
-  const remove = (s: Shift) => {
+  const remove = async (s: Shift) => {
     const kind = s.state === 'cancelled' ? 'cancelled' : 'completed';
-    if (!window.confirm(`Delete ${s.assistant_name}'s ${kind} shift in ${s.lab_name} (${shiftWhen(s)})?`)) return;
+    const ok = await confirmDialog({
+      title: 'Delete this shift?',
+      message: `${s.assistant_name}'s ${kind} shift in ${s.lab_name} (${shiftWhen(s)}) will be removed from the schedule. Inspection records are kept.`,
+      confirmLabel: 'Delete shift',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setSelected(null);
     run(() => api.delete(`/shifts/${s.id}`), 'Shift deleted.');
   };
-  const cancel = (s: Shift) => {
-    if (!window.confirm(`Cancel ${s.assistant_name}'s shift in ${s.lab_name} (${shiftWhen(s)})?`)) return;
+  const cancel = async (s: Shift) => {
+    const ok = await confirmDialog({
+      title: 'Cancel this shift?',
+      message: `${s.assistant_name} will be taken off the roster for ${s.lab_name} (${shiftWhen(s)}). The shift stays in the schedule as cancelled.`,
+      confirmLabel: 'Cancel shift',
+      cancelLabel: 'Keep shift',
+      tone: 'danger',
+    });
+    if (!ok) return;
     setSelected(null);
     run(
       () => api.post(`/shifts/${s.id}/cancel`),

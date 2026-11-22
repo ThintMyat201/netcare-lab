@@ -4,6 +4,7 @@ import { Toaster } from './components/ui/sonner';
 import { AuthProvider, useAuth } from './context';
 import { Layout } from './components/Layout';
 import { Loading } from './components/shared';
+import { DialogHost } from './components/ConfirmDialog';
 import Dashboard from './pages/Dashboard';
 import AssistantDashboard from './pages/AssistantDashboard';
 import Login from './pages/Login';
@@ -109,6 +110,7 @@ export default function App() {
         </AuthProvider>
       </BrowserRouter>
       <Toaster position="bottom-right" />
+      <DialogHost />
     </ThemeProvider>
   );
 }
