@@ -181,8 +181,25 @@ textarea {
   min-height: 80px;
 }
 
-input[type='datetime-local'] {
+/* The browser's calendar/clock button follows color-scheme: without it the icon is dark on the dark theme. */
+input[type='datetime-local'],
+input[type='date'],
+input[type='time'] {
   color-scheme: dark;
+  cursor: pointer;
+}
+
+.light-theme input[type='datetime-local'],
+.light-theme input[type='date'],
+.light-theme input[type='time'] {
+  color-scheme: light;
+}
+
+input[type='date']::-webkit-calendar-picker-indicator,
+input[type='time']::-webkit-calendar-picker-indicator,
+input[type='datetime-local']::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.85;
 }
 
 svg {

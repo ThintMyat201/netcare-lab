@@ -464,6 +464,15 @@ function nowWindow(): [string, string] {
   return [fmt(start), fmt(start + 240)];
 }
 
+/** Clicking anywhere in the date field opens the calendar, not only the small icon. */
+function openPicker(e: React.MouseEvent<HTMLInputElement>) {
+  try {
+    e.currentTarget.showPicker?.();
+  } catch {
+    // older browsers, or the picker is already open: typing and the icon still work
+  }
+}
+
 type AssignProps = { open: boolean; onClose: () => void; onAssigned: (s: Shift) => void };
 
 function AssignShiftModal({ open, onClose, onAssigned }: AssignProps) {
@@ -562,6 +571,7 @@ function AssignShiftModal({ open, onClose, onAssigned }: AssignProps) {
             required
             min={todayKey()}
             value={form.date}
+            onClick={openPicker}
             onChange={e => setForm({ ...form, date: e.target.value })}
           />
         </Field>
