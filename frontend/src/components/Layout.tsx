@@ -26,7 +26,7 @@ import { Button, Logo, Modal } from './shared';
 import { UserProfileModal } from './UserProfileModal';
 import { useAuth } from '../context';
 import { api, roleLabel } from '../lib/api';
-import { Overview, Shift } from '../lib/types';
+import { Overview, Shift, Ticket } from '../lib/types';
 import logoNewApu from '../assets/logo_new_apu.jpg';
 import { isMonitoringSimActive, getSharedFleetAps } from '../lib/workflow';
 import { shiftWhen } from '../lib/flow';
@@ -143,6 +143,7 @@ export const Layout = ({ children }: { children: ReactNode }) => {
   // The bell follows the real workflow: refreshed whenever a workflow action happens, and once a minute.
   const [myShifts, setMyShifts] = useState<Shift[] | null>(null);
   const [queue, setQueue] = useState<Overview['tickets'] | null>(null);
+  const [tickets, setTickets] = useState<Ticket[]>([]);
   useEffect(() => {
     let live = true;
     const load = () =>
@@ -151,10 +152,16 @@ export const Layout = ({ children }: { children: ReactNode }) => {
             .get<Shift[]>('/shifts')
             .then(r => live && setMyShifts(r.data))
             .catch(() => undefined)
-        : api
-            .get<Overview>('/overview')
-            .then(r => live && setQueue(r.data.tickets))
-            .catch(() => undefined);
+        : Promise.all([
+            api
+              .get<Overview>('/overview')
+              .then(r => live && setQueue(r.data.tickets))
+              .catch(() => undefined),
+            api
+              .get<Ticket[]>('/tickets')
+              .then(r => live && setTickets(r.data))
+              .catch(() => undefined),
+          ]);
     load();
     const timer = window.setInterval(load, 60000);
     return () => {
@@ -191,8 +198,15 @@ export const Layout = ({ children }: { children: ReactNode }) => {
     return liveFleetAps.filter(a => a.status !== 'online');
   }, [liveFleetAps]);
 
+  // A faulty AP whose ticket is already counted in the to-do list is one issue, not two.
+  const apsCountedAsTodo = useMemo(() => {
+    const todoStatuses = isAdmin ? ['new', 'resolved'] : ['assigned'];
+    return new Set(tickets.filter(t => todoStatuses.includes(t.status)).map(t => t.asset_id));
+  }, [tickets, isAdmin]);
+  const uncountedApAnomalies = activeApAnomalies.filter(a => !apsCountedAsTodo.has(a.id)).length;
+
   const todoItems = todo.filter(t => t.count > 0);
-  const bellCount = isAssistant ? shiftAlerts.length : todoCount + activeApAnomalies.length;
+  const bellCount = isAssistant ? shiftAlerts.length : todoCount + uncountedApAnomalies;
 
   useEffect(() => {
     if (!bellOpen) return;

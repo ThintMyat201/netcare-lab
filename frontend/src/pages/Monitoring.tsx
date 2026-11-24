@@ -437,6 +437,8 @@ export default function Monitoring() {
       reportSimulationFailure(results);
     } finally {
       setBusySimulation(false);
+      // The server has now opened its tickets: let the notification bell pick them up.
+      window.dispatchEvent(new Event('atlas-workflow-updated'));
     }
   };
 
@@ -485,6 +487,7 @@ export default function Monitoring() {
       );
     } finally {
       setBusySimulation(false);
+      window.dispatchEvent(new Event('atlas-workflow-updated'));
     }
   };
 
