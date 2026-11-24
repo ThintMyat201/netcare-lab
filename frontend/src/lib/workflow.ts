@@ -419,7 +419,7 @@ export function networkLabel(asset: Pick<Asset, 'vlan' | 'kind' | 'ip'> | null |
 }
 
 export const SIMULATION_FLEET_APS: AccessPoint[] = [
-  // Computing Lab A (6 APs: 4 Online, 1 Congested, 1 Offline)
+  // Computing Lab A (6 APs: 3 Online, 1 Congested, 1 Offline, 1 Feed Interrupted)
   {
     id: 'ap-01',
     tag: 'AP-CL-A-01',
@@ -521,15 +521,15 @@ export const SIMULATION_FLEET_APS: AccessPoint[] = [
     placement: 'Lab A · Instructor Podium Ceiling',
     ip: '10.20.1.16',
     model: 'Aruba AP-515',
-    status: 'online',
-    scenario: 'normal',
-    clients: 27,
-    load: 37,
-    latency: 10,
-    throughput: 26.2,
+    status: 'stale',
+    scenario: 'feed',
+    clients: null,
+    load: null,
+    latency: null,
+    throughput: null,
   },
 
-  // Computing Lab B (5 APs: 3 Online, 1 Congested, 1 Offline)
+  // Computing Lab B (5 APs: 2 Online, 1 Congested, 1 Offline, 1 Feed Interrupted)
   {
     id: 'ap-05',
     tag: 'AP-CL-B-01',
@@ -613,12 +613,12 @@ export const SIMULATION_FLEET_APS: AccessPoint[] = [
     placement: 'Lab B · Server Rack Corner Wall Mount',
     ip: '10.20.2.15',
     model: 'Aruba AP-515',
-    status: 'online',
-    scenario: 'normal',
-    clients: 24,
-    load: 34,
-    latency: 11,
-    throughput: 23.8,
+    status: 'stale',
+    scenario: 'feed',
+    clients: null,
+    load: null,
+    latency: null,
+    throughput: null,
   },
 
   // Computing Lab C (5 APs · healthy in every demo state)

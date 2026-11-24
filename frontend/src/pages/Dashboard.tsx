@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,8 +11,8 @@ import {
   Timer,
   Wrench,
 } from 'lucide-react';
-import { ErrorBox, Loading, Select, SectionHead, Status, useData } from '../components/shared';
-import { APTable, TrafficChart } from '../components/Telemetry';
+import { ErrorBox, Loading, Status, useData } from '../components/shared';
+import { TrafficChart } from '../components/Telemetry';
 import { ShiftProgress } from '../components/ShiftActions';
 import { useAuth } from '../context';
 import { dueInfo, DUE_TONE_CLASS, NEXT_STEP, shiftTime } from '../lib/flow';
@@ -31,11 +31,9 @@ type Card = { title: string; value: number | string; foot: string; to: string; i
 /** Administrators and Network Engineers. (IT Assistants land on their own activity page.) */
 export default function Dashboard() {
   const { user } = useAuth();
-  const navigate = useNavigate();
   const isAdmin = user.role === 'admin';
   const monitor = useData<MonitoringSnapshot>('/monitoring');
   const overview = useData<Overview>('/overview');
-  const [lab, setLab] = useState('all');
   const [version, setVersion] = useState(0);
 
   useEffect(() => {
@@ -152,8 +150,6 @@ export default function Dashboard() {
           alert: apStats.issues > 0,
         },
       ];
-
-  const aps = fleet.filter(a => lab === 'all' || a.lab_id === lab);
 
   return (
     <div className="dashboard-page w-full max-w-full overflow-x-hidden">
@@ -341,31 +337,6 @@ export default function Dashboard() {
           </section>
         </div>
       )}
-
-      <section className="access-section">
-        <SectionHead title="Access Point Status">
-          <div className="section-actions flex flex-wrap items-center gap-2 sm:gap-3">
-            <Select id="dashboard-lab-filter" value={lab} onChange={e => setLab(e.target.value)}>
-              <option value="all">All labs ({fleet.length} APs)</option>
-              {LABS.map(l => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                </option>
-              ))}
-            </Select>
-            <Link to="/monitoring" data-testid="view-all-aps">
-              View all access points <ArrowRight size={13} />
-            </Link>
-          </div>
-        </SectionHead>
-        <div className="w-full overflow-x-auto">
-          <APTable
-            aps={[...aps].sort((a, b) => (a.status === 'online' ? 1 : 0) - (b.status === 'online' ? 1 : 0))}
-            limit={5}
-            onSelect={(a: any) => navigate(`/monitoring?ap=${a.id}`)}
-          />
-        </div>
-      </section>
     </div>
   );
 }

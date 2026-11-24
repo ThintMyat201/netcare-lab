@@ -433,6 +433,8 @@ export default function Monitoring() {
         api.post('/simulation', { asset_id: 'ap-12', scenario: 'congestion' }),
         api.post('/simulation', { asset_id: 'ap-04', scenario: 'outage' }),
         api.post('/simulation', { asset_id: 'ap-08', scenario: 'outage' }),
+        api.post('/simulation', { asset_id: 'ap-14', scenario: 'feed' }),
+        api.post('/simulation', { asset_id: 'ap-15', scenario: 'feed' }),
       ]);
       reportSimulationFailure(results);
     } finally {
