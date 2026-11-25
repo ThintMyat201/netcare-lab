@@ -5,28 +5,28 @@ import { useAuth } from '../context';
 import { Logo, Button, Field, ErrorBox } from '../components/shared';
 import { api, errorText } from '../lib/api';
 
-// Quick demo access. Passwords come from .env (REACT_APP_DEMO_*), not the source code; without them the buttons
-// fill in only the email. The backend must run with DEMO_MODE=true for these accounts to exist.
+// Quick demo access. These are public demo-only passwords and must match the backend's ADMIN_PASSWORD (owner)
+// and DEMO_PASSWORD (everyone else). The backend must run with DEMO_MODE=true for these accounts to exist.
 const DEMO_ACCOUNTS = [
   {
     id: 'owner',
     label: 'Administrator',
     email: 'owner@apu.edu.my',
-    password: process.env.REACT_APP_DEMO_OWNER_PASSWORD || '',
+    password: 'OwnerSecure2026!',
     icon: ShieldCheck,
   },
   {
     id: 'engineer',
     label: 'Engineer',
     email: 'engineer@apu.edu.my',
-    password: process.env.REACT_APP_DEMO_PASSWORD || '',
+    password: 'AtlasDemo2026',
     icon: Network,
   },
   {
     id: 'assistant',
     label: 'Assistant',
     email: 'assistant@apu.edu.my',
-    password: process.env.REACT_APP_DEMO_PASSWORD || '',
+    password: 'AtlasDemo2026',
     icon: ClipboardCheck,
   },
 ] as const;
@@ -194,6 +194,14 @@ export default function Login() {
               ← Back to sign in
             </button>
           )}
+
+          <p
+            data-testid="free-server-note"
+            className="mt-5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-center text-[11px] leading-relaxed text-amber-200/90"
+          >
+            This demo runs on a free server. After a quiet period it can take about a minute to wake up. If sign-in
+            fails, please wait a moment, refresh the page and try again.
+          </p>
         </div>
       </main>
     </div>
