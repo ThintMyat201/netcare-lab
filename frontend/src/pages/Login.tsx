@@ -194,14 +194,6 @@ export default function Login() {
               ← Back to sign in
             </button>
           )}
-
-          <p
-            data-testid="free-server-note"
-            className="mt-5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-center text-[11px] leading-relaxed text-amber-200/90"
-          >
-            This demo runs on a free server. After a quiet period it can take about a minute to wake up. If sign-in
-            fails, please wait a moment, refresh the page and try again.
-          </p>
         </div>
       </main>
     </div>
